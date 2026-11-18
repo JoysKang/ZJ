@@ -141,6 +141,36 @@ impl Workbench {
         );
     }
 
+    /// Lists why `git fetch` failed, one repository after another. A refresh the user asked
+    /// for and the status-bar entry both open it; an automatic check only leaves the entry.
+    pub(super) fn show_remote_errors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let errors: Vec<_> = self
+            .groups
+            .iter()
+            .filter_map(|group| {
+                group
+                    .remote_error
+                    .as_ref()
+                    .map(|error| format!("{}：\n{error}", group.repo.worktree.display()))
+            })
+            .take(100)
+            .collect();
+        if errors.is_empty() {
+            return;
+        }
+        let detail = workspace_editor_git::redact_git_output(&errors.join("\n\n"));
+        self.show_notice(
+            Notice {
+                title: format!("{} 个仓库远端检查失败", errors.len()),
+                note: "本地改动仍可使用；远端提交数可能尚未更新。",
+                detail,
+                take_focus: true,
+            },
+            window,
+            cx,
+        );
+    }
+
     fn show_notice(&mut self, notice: Notice, window: &mut Window, cx: &mut Context<Self>) {
         // An auto-save that keeps failing would otherwise stack the same reason again and
         // again; one already on screen or waiting adds nothing.

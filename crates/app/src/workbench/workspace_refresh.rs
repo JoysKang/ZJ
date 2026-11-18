@@ -64,37 +64,12 @@ impl Workbench {
 
     pub(super) fn finish_remote_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.watch.last_remote_check = Some(Instant::now());
-        let errors: Vec<_> = self
-            .groups
-            .iter()
-            .filter_map(|group| {
-                group
-                    .remote_error
-                    .as_ref()
-                    .map(|error| format!("{}：{error}", group.repo.worktree.display()))
-            })
-            .take(100)
-            .collect();
+        let failed = self.groups.iter().any(|group| group.remote_error.is_some());
         let manual = std::mem::take(&mut self.watch.remote_manual);
-        if errors.is_empty() {
-            if self.message.starts_with("远端检查失败") {
-                self.message.clear();
-            }
-            return;
-        }
-        self.message = format!("远端检查失败（{} 个仓库），点击刷新重试", errors.len());
-        if manual {
-            let detail = format!(
-                "本地改动仍可使用；远端提交数可能尚未更新。\n\n{}",
-                errors.join("\n\n")
-            );
-            let _answer = window.prompt(
-                PromptLevel::Critical,
-                "远端检查失败",
-                Some(&detail),
-                &crate::workbench::prompt_buttons(&["确定"]),
-                cx,
-            );
+        // An automatic check never takes the keyboard: the status bar shows an entry derived
+        // from the groups' errors. Only a refresh the user asked for opens the reason.
+        if failed && manual {
+            self.show_remote_errors(window, cx);
         }
     }
 

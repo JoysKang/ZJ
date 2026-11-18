@@ -349,6 +349,35 @@ impl Workbench {
                         }),
                 )
             })
+            .when(
+                self.groups.iter().any(|g| g.remote_error.is_some()),
+                |bar| {
+                    let count = self
+                        .groups
+                        .iter()
+                        .filter(|g| g.remote_error.is_some())
+                        .count();
+                    // Derived from the groups, so it follows the next successful check; the
+                    // reasons stay in the dialog instead of a tooltip.
+                    bar.child(
+                        status_action(
+                            "status-remote-failure",
+                            format!("查看 {count} 个仓库远端检查失败的原因"),
+                            colors,
+                        )
+                        .flex_shrink_0()
+                        .child(icon(IconName::TriangleAlert))
+                        .child(format!("{count} 个仓库远端检查失败"))
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new("打开失败原因")
+                                .build(window, cx)
+                        })
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.show_remote_errors(window, cx)),
+                        ),
+                    )
+                },
+            )
             .when(!self.message.is_empty(), |bar| {
                 let message = self.message.clone();
                 bar.child(

@@ -533,10 +533,9 @@ async fn remote_check_is_cancelled_and_reaped_when_the_window_closes(cx: &mut Te
     let _ = std::fs::remove_dir_all(repo.parent().unwrap());
 }
 
-#[gpui_kit::test]
-async fn remote_check_failure_keeps_local_changes_and_reports_the_error(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let repo = fixture("remote-failure", 0);
+/// A fixture whose `origin` does not exist, so `git fetch` fails, with one local edit.
+fn remote_failure_fixture(name: &str) -> PathBuf {
+    let repo = fixture(name, 0);
     git(
         &repo,
         &[
@@ -547,18 +546,14 @@ async fn remote_check_failure_keeps_local_changes_and_reports_the_error(cx: &mut
         ],
     );
     std::fs::write(repo.join("a.txt"), "local edit\n").unwrap();
-    let (window, this) = open(cx, repo.clone());
-    cx.update_window(window.into(), |_, window, cx| {
-        this.update(cx, |p, cx| {
-            p.sidebar = Sidebar::SourceControl;
-            p.hide_clean_repos = true;
-            p.request_remote_check(true, window, cx);
-        });
-    })
-    .unwrap();
-    settle(cx, None, |cx| {
-        this.read_with(cx, |p, _| !p.loading && p.groups[0].remote_error.is_some())
-    });
+    repo
+}
+
+fn assert_local_changes_kept(
+    this: &Entity<Workbench>,
+    cx: &mut TestAppContext,
+    repo: &std::path::Path,
+) {
     this.read_with(cx, |p, _| {
         assert_eq!(
             p.groups[0]
@@ -575,16 +570,127 @@ async fn remote_check_failure_keeps_local_changes_and_reports_the_error(cx: &mut
             p.issues.is_empty(),
             "remote failure invalidated repository discovery"
         );
-        assert!(p.message.starts_with("远端检查失败"));
         assert!(!p.groups[0].clean());
     });
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("确定");
-    cx.run_until_parked();
     assert_eq!(
         std::fs::read_to_string(repo.join("a.txt")).unwrap(),
         "local edit\n"
     );
+}
+
+#[gpui_kit::test]
+async fn remote_check_failure_keeps_local_changes_and_reports_the_error(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo = remote_failure_fixture("remote-failure");
+    let (window, this) = open(cx, repo.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        this.update(cx, |p, cx| {
+            p.sidebar = Sidebar::SourceControl;
+            p.hide_clean_repos = true;
+            p.request_remote_check(true, window, cx);
+        });
+    })
+    .unwrap();
+    settle(cx, None, |cx| {
+        this.read_with(cx, |p, _| {
+            !p.loading && p.groups[0].remote_error.is_some() && p.notice.is_some()
+        })
+    });
+    assert_local_changes_kept(&this, cx, &repo);
+    assert!(
+        !cx.has_pending_prompt(),
+        "the failure is not a native prompt"
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        this.read_with(cx, |p, _| {
+            assert!(p.message.is_empty(), "the status line is not the entry");
+            let notice = p
+                .notice
+                .as_ref()
+                .expect("a manual refresh opens the reason");
+            assert_eq!(notice.title, "1 个仓库远端检查失败");
+            let error = p.groups[0].remote_error.as_ref().unwrap();
+            assert!(!error.is_empty());
+            assert!(
+                notice
+                    .detail
+                    .contains(&p.groups[0].repo.worktree.display().to_string())
+            );
+            assert!(notice.detail.contains("missing.git"), "{}", notice.detail);
+            assert!(
+                p.notice_focus.is_focused(window),
+                "the user asked for it, so it takes the keyboard"
+            );
+        });
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        this.read_with(cx, |p, _| assert!(p.notice.is_none(), "Escape closes it"));
+        assert!(
+            window.find("status-remote-failure").visible(),
+            "the status bar keeps the entry after the dialog is closed"
+        );
+    })
+    .unwrap();
+    assert_local_changes_kept(&this, cx, &repo);
+    let _ = std::fs::remove_dir_all(repo.parent().unwrap());
+}
+
+#[gpui_kit::test]
+async fn an_automatic_remote_failure_waits_in_the_status_bar(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo = remote_failure_fixture("remote-failure-auto");
+    let (window, this) = open(cx, repo.clone());
+    cx.update_window(window.into(), |_, window, _| window.activate_window())
+        .unwrap();
+    cx.run_until_parked();
+    settle(cx, Some(window), |cx| this.read_with(cx, |p, _| !p.loading));
+    cx.update_window(window.into(), |_, window, cx| {
+        assert!(window.is_window_active());
+        this.update(cx, |p, cx| {
+            p.sidebar = Sidebar::SourceControl;
+            p.sidebar_visible = true;
+            p.watch.last_remote_check = None;
+            p.request_remote_check(false, window, cx);
+        });
+    })
+    .unwrap();
+    settle(cx, Some(window), |cx| {
+        this.read_with(cx, |p, _| {
+            !p.loading && p.groups[0].remote_error.is_some() && p.watch.last_remote_check.is_some()
+        })
+    });
+    assert_local_changes_kept(&this, cx, &repo);
+    assert!(
+        !cx.has_pending_prompt(),
+        "the failure is not a native prompt"
+    );
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        this.read_with(cx, |p, _| {
+            assert!(p.notice.is_none(), "an automatic check opens nothing");
+            assert!(p.deferred_notices.is_empty());
+            assert!(!p.notice_focus.is_focused(window), "and takes no keyboard");
+        });
+        assert!(window.find("status-remote-failure").visible());
+        window.click("status-remote-failure", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        this.read_with(cx, |p, _| {
+            let notice = p.notice.as_ref().expect("the entry opens the reason");
+            assert_eq!(notice.title, "1 个仓库远端检查失败");
+            assert!(notice.detail.contains("missing.git"), "{}", notice.detail);
+            assert!(p.notice_focus.is_focused(window));
+        });
+    })
+    .unwrap();
     let _ = std::fs::remove_dir_all(repo.parent().unwrap());
 }
 
