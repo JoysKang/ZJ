@@ -534,6 +534,7 @@ async fn comparison_inputs_pick_branches(cx: &mut TestAppContext) {
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
         let button = window.find("comparison-base-pick").bounds();
+        let field = window.find("comparison-base-pick-field").bounds();
         let panel = window.find("quick-open").bounds();
         let viewport = window.viewport_size();
         assert!(
@@ -543,6 +544,16 @@ async fn comparison_inputs_pick_branches(cx: &mut TestAppContext) {
         assert!(
             (panel.right() - button.right()).abs() <= px(1.),
             "panel {panel:?} must be right-aligned with the button {button:?}"
+        );
+        // The list is the field's width, not a window-wide overlay.
+        let expected = field.size.width.min(theme::QUICK_OPEN_WIDTH);
+        assert!(
+            (panel.size.width - expected).abs() <= px(1.),
+            "panel {panel:?} must match the field width {field:?}"
+        );
+        assert!(
+            (panel.left() - field.left()).abs() <= px(1.),
+            "panel {panel:?} must line up with the field {field:?}"
         );
         assert!(
             panel.right() <= viewport.width,

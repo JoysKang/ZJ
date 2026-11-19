@@ -1118,9 +1118,15 @@ pub(super) fn picker_anchor(event: &ClickEvent) -> Bounds<Pixels> {
 
 /// Right-aligns the panel with `anchor` and drops it below, keeping `QUICK_OPEN_EDGE` from the
 /// window sides. Without room below for the input, two rows and the footer it opens above.
+/// The panel is as wide as the anchor — the field it belongs to — capped at `QUICK_OPEN_WIDTH`.
 fn anchored_layout(anchor: Bounds<Pixels>, viewport: Size<Pixels>, count: usize) -> AnchoredLayout {
     let edge = theme::QUICK_OPEN_EDGE;
-    let width = theme::QUICK_OPEN_WIDTH.min((viewport.width - edge * 2.).max(Pixels::ZERO));
+    let widest = theme::QUICK_OPEN_WIDTH.min((viewport.width - edge * 2.).max(Pixels::ZERO));
+    let width = anchor
+        .size
+        .width
+        .max(theme::QUICK_OPEN_ANCHOR_MIN_WIDTH)
+        .min(widest);
     let left = (anchor.right() - width)
         .min(viewport.width - width - edge)
         .max(edge);

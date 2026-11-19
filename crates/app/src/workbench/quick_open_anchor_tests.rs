@@ -2,8 +2,9 @@ use super::*;
 #[allow(unused_imports)]
 use core::prelude::v1::test;
 
-fn button() -> Bounds<Pixels> {
-    Bounds::new(point(px(400.), px(100.)), size(px(120.), px(24.)))
+/// The field a picker drops from, as the prepainted row reports it.
+fn field() -> Bounds<Pixels> {
+    Bounds::new(point(px(400.), px(100.)), size(px(480.), px(24.)))
 }
 
 fn viewport(width: f32, height: f32) -> Size<Pixels> {
@@ -13,10 +14,10 @@ fn viewport(width: f32, height: f32) -> Size<Pixels> {
 #[test]
 fn picker_anchor_uses_element_bounds_for_keyboard_and_a_point_for_pointers() {
     let keyboard = ClickEvent::Keyboard(KeyboardClickEvent {
-        bounds: button(),
+        bounds: field(),
         ..Default::default()
     });
-    assert_eq!(picker_anchor(&keyboard), button());
+    assert_eq!(picker_anchor(&keyboard), field());
 
     let mouse = ClickEvent::Mouse(MouseClickEvent {
         up: MouseUpEvent {
@@ -41,14 +42,33 @@ fn picker_anchor_uses_element_bounds_for_keyboard_and_a_point_for_pointers() {
 }
 
 #[test]
-fn anchored_panel_drops_below_and_right_aligns_with_the_button() {
-    let right = Bounds::new(point(px(900.), px(100.)), size(px(120.), px(24.)));
-    let layout = anchored_layout(right, viewport(1200., 800.), 30);
-    assert_eq!(layout.width, theme::QUICK_OPEN_WIDTH);
-    assert_eq!(layout.left, right.right() - theme::QUICK_OPEN_WIDTH);
-    assert_eq!(layout.top, right.bottom() + theme::ROW_INSET);
+fn anchored_panel_drops_below_and_right_aligns_with_the_field() {
+    let layout = anchored_layout(field(), viewport(1200., 800.), 30);
+    assert_eq!(layout.width, field().size.width);
+    assert_eq!(layout.left, field().left());
+    assert_eq!(layout.top, field().bottom() + theme::ROW_INSET);
     assert_eq!(layout.visible, theme::QUICK_OPEN_ROWS);
-    assert_eq!(anchored_layout(right, viewport(1200., 800.), 3).visible, 3);
+    assert_eq!(
+        anchored_layout(field(), viewport(1200., 800.), 3).visible,
+        3
+    );
+}
+
+#[test]
+fn anchored_panel_takes_the_field_width_within_its_limits() {
+    // A narrow field (or the point anchor of a pointer fallback) never drops a sliver.
+    let narrow = Bounds::new(point(px(400.), px(100.)), size(px(60.), px(24.)));
+    let layout = anchored_layout(narrow, viewport(1200., 800.), 5);
+    assert_eq!(layout.width, theme::QUICK_OPEN_ANCHOR_MIN_WIDTH);
+    assert_eq!(
+        layout.left,
+        narrow.right() - theme::QUICK_OPEN_ANCHOR_MIN_WIDTH
+    );
+    // A field wider than the command palette keeps that cap and stays right-aligned.
+    let wide = Bounds::new(point(px(100.), px(100.)), size(px(900.), px(24.)));
+    let layout = anchored_layout(wide, viewport(1200., 800.), 5);
+    assert_eq!(layout.width, theme::QUICK_OPEN_WIDTH);
+    assert_eq!(layout.left, wide.right() - theme::QUICK_OPEN_WIDTH);
 }
 
 #[test]
@@ -63,7 +83,7 @@ fn anchored_panel_stays_inside_the_window_sides() {
     let layout = anchored_layout(near_right, viewport(1200., 800.), 5);
     assert_eq!(layout.left + layout.width, px(1200.) - edge);
     // A window narrower than the panel: both sides keep `edge`.
-    let layout = anchored_layout(button(), viewport(320., 800.), 5);
+    let layout = anchored_layout(field(), viewport(320., 800.), 5);
     assert_eq!(layout.left, edge);
     assert_eq!(layout.width, px(320.) - edge * 2.);
 }
@@ -73,9 +93,9 @@ fn anchored_panel_shrinks_then_flips_above_when_below_is_short() {
     let edge = theme::QUICK_OPEN_EDGE;
     let chrome = theme::QUICK_OPEN_INPUT_HEIGHT + theme::ROW_HEIGHT + theme::ROW_INSET * 2.;
     // Room for exactly three rows below the button.
-    let height = button().bottom() + theme::ROW_INSET + chrome + theme::QUICK_OPEN_ROW_HEIGHT * 3.;
-    let layout = anchored_layout(button(), size(px(1200.), height), 30);
-    assert_eq!(layout.top, button().bottom() + theme::ROW_INSET);
+    let height = field().bottom() + theme::ROW_INSET + chrome + theme::QUICK_OPEN_ROW_HEIGHT * 3.;
+    let layout = anchored_layout(field(), size(px(1200.), height), 30);
+    assert_eq!(layout.top, field().bottom() + theme::ROW_INSET);
     assert_eq!(layout.visible, 3);
 
     // A button at the bottom of the window: the panel ends above it and stays on screen.

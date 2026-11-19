@@ -29,34 +29,15 @@ enum Panel {
     Patch,
 }
 
-/// An input with its branch-picker button on the right.
-fn revision_field(input: &Entity<InputState>, pick: impl IntoElement) -> Div {
-    h_flex()
-        .flex_1()
-        .min_w(theme::DIFF_CONTEXT_MIN_WIDTH)
-        .gap_1()
-        .child(div().flex_1().min_w_0().child(Input::new(input).small()))
-        .child(pick)
-}
-
-fn pick_button(id: &'static str, label: &'static str) -> Button {
-    Button::new(id)
-        .ghost()
-        .small()
-        .icon(IconName::ChevronDown)
-        .tooltip(label)
-        .accessibility_label(label)
-}
-
-/// The pick button plus the list anchored under it. A pointer click carries no element bounds,
-/// so the button remembers where it was painted; the list then starts below the field instead
-/// of at the pointer inside it.
-fn anchored_pick_button(
+/// An input with its branch-picker button on the right. The list drops from the whole field, so
+/// the row remembers its painted bounds: a pointer click only reports a point inside the button.
+fn revision_field(
     id: &'static str,
     label: &'static str,
     slot: RevisionSlot,
+    input: &Entity<InputState>,
     cx: &mut Context<Workbench>,
-) -> Div {
+) -> impl IntoElement {
     let painted = Rc::new(Cell::new(None));
     let prepaint = painted.clone();
     let click = painted.clone();
@@ -66,13 +47,29 @@ fn anchored_pick_button(
             this.show_comparison_revision_picker(slot, anchor, window, cx);
         },
     ));
-    div()
+    h_flex()
+        .flex_1()
+        .min_w(theme::DIFF_CONTEXT_MIN_WIDTH)
+        .gap_1()
         .on_children_prepainted(move |bounds, _, _| {
-            if let Some(bounds) = bounds.first() {
-                prepaint.set(Some(*bounds));
+            if let Some((first, rest)) = bounds.split_first() {
+                let field = rest.iter().fold(*first, |field, child| field.union(child));
+                prepaint.set(Some(field));
             }
         })
+        .child(div().flex_1().min_w_0().child(Input::new(input).small()))
         .child(button)
+        .id(format!("{id}-field"))
+        .test_support()
+}
+
+fn pick_button(id: &'static str, label: &'static str) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(IconName::ChevronDown)
+        .tooltip(label)
+        .accessibility_label(label)
 }
 
 /// Which of the two revision inputs a branch picker fills.
@@ -1099,22 +1096,18 @@ impl Workbench {
                         .px_2()
                         .pb_2()
                         .child(revision_field(
+                            "comparison-base-pick",
+                            "选择基线分支",
+                            RevisionSlot::Base,
                             &state.base,
-                            anchored_pick_button(
-                                "comparison-base-pick",
-                                "选择基线分支",
-                                RevisionSlot::Base,
-                                cx,
-                            ),
+                            cx,
                         ))
                         .child(revision_field(
+                            "comparison-target-pick",
+                            "选择目标分支",
+                            RevisionSlot::Target,
                             &state.target,
-                            anchored_pick_button(
-                                "comparison-target-pick",
-                                "选择目标分支",
-                                RevisionSlot::Target,
-                                cx,
-                            ),
+                            cx,
                         ))
                         .child(
                             Button::new("comparison-mode")
