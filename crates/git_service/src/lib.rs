@@ -376,8 +376,8 @@ impl GitService {
                         stdin = None;
                     }
                 }
-                output.read_available(&mut stdout)?;
-                errors.read_available(&mut stderr)?;
+                let stdout_progress = output.read_available(&mut stdout)?;
+                let stderr_progress = errors.read_available(&mut stderr)?;
                 if output.overflow {
                     return Err(error(if limit == OUTPUT_LIMIT {
                         "Git 输出超过 16 MB；查询受限，不能判断为干净"
@@ -394,7 +394,10 @@ impl GitService {
                 {
                     return Ok(status);
                 }
-                thread::sleep(Duration::from_millis(10));
+                // 只在两路都没有可读数据时等待；有输出还在睡 10 ms 会把大块输出拖成超时。
+                if !stdout_progress && !stderr_progress {
+                    thread::sleep(Duration::from_millis(10));
+                }
             }
         })();
         if result.is_err() {
@@ -1196,26 +1199,29 @@ impl Output {
             closed: false,
         }
     }
-    fn read_available(&mut self, reader: &mut impl Read) -> io::Result<()> {
+    /// 读一轮可读数据；返回这一轮是否读到字节，供调用方决定要不要等待。
+    fn read_available(&mut self, reader: &mut impl Read) -> io::Result<bool> {
         let mut buffer = [0; 8192];
+        let mut progressed = false;
         // Bound each pass so a continuous stdout stream cannot starve stderr or cancellation.
         for _ in 0..8 {
             match reader.read(&mut buffer) {
                 Ok(0) => {
                     self.closed = true;
-                    return Ok(());
+                    return Ok(progressed);
                 }
                 Ok(count) => {
+                    progressed = true;
                     let keep = count.min(self.limit.saturating_sub(self.bytes.len()));
                     self.bytes.extend_from_slice(&buffer[..keep]);
                     self.overflow |= keep < count;
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(progressed),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e),
             }
         }
-        Ok(())
+        Ok(progressed)
     }
 }
 
