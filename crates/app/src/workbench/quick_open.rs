@@ -134,6 +134,11 @@ pub(super) enum Pick {
         name: String,
         push: bool,
     },
+    /// A branch chosen to fill one input of the revision comparison.
+    Revision {
+        slot: super::comparison::RevisionSlot,
+        revision: String,
+    },
     /// Stashes the repository's changes with the query as the message (optional).
     StashPush {
         repo: RepoId,
@@ -746,6 +751,15 @@ impl Workbench {
                 }) => {
                     self.focus_active_editor(window, cx);
                     self.scm_stash_action(&repo, index, oid, action, window, cx);
+                }
+                Some(Pick::Revision { slot, revision }) => {
+                    // The picker took the keyboard from whatever had it; give that element back
+                    // its focus before the comparison panel updates.
+                    match focus {
+                        Some(focus) => focus.focus(window, cx),
+                        None => self.focus_active_editor(window, cx),
+                    }
+                    self.choose_comparison_revision(slot, revision, window, cx)
                 }
                 Some(Pick::TagName { .. }) | Some(Pick::Close) | Some(Pick::Line(None)) | None => {
                     self.focus_active_editor(window, cx)

@@ -67,10 +67,13 @@ impl Workbench {
             return;
         }
         if action.as_any().is::<CompareRevisions>() {
-            if let Some(g) = self.active_group() {
+            let group = self
+                .active_group()
+                .or_else(|| (self.groups.len() == 1).then_some(0));
+            if let Some(g) = group {
                 self.open_revision_comparison(g, window, cx);
             } else {
-                self.message = "请先打开 Git 仓库".into();
+                self.message = "请先打开仓库里的文件，或在源代码管理里选择仓库".into();
                 cx.notify();
             }
             return;

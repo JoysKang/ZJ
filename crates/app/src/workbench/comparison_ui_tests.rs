@@ -2,7 +2,7 @@ use super::super::test_support::{open, settle};
 use super::*;
 #[allow(unused_imports)]
 use core::prelude::v1::test;
-use gpui_kit::{TestAppContext, test::TestWindowExt};
+use gpui_kit::{TestAppContext, base::Root, test::TestWindowExt};
 
 struct Fixture(PathBuf);
 impl Drop for Fixture {
@@ -11,14 +11,25 @@ impl Drop for Fixture {
     }
 }
 impl Fixture {
-    fn new(name: &str) -> Self {
+    /// A plain directory that is not a repository.
+    fn dir(name: &str) -> Self {
         let path = std::env::temp_dir().join(format!(
             "zj-comparison-ui-{name}-{}-{}",
             std::process::id(),
             crate::time::now_ms()
         ));
         std::fs::create_dir(&path).unwrap();
-        let path = std::fs::canonicalize(path).unwrap();
+        Self(std::fs::canonicalize(path).unwrap())
+    }
+    fn new(name: &str) -> Self {
+        let dir = Self::dir(name);
+        // Ownership moves to the repository fixture; `dir` must not delete it.
+        let path = dir.0.clone();
+        std::mem::forget(dir);
+        Self::init(path)
+    }
+    /// Initializes a repository in the existing directory `path`.
+    fn init(path: PathBuf) -> Self {
         let f = Self(path);
         f.git(&["init", "-q", "-b", "main"]);
         for (key, value) in [
@@ -370,4 +381,177 @@ async fn patch_file_preflight_preview_export_and_confirmed_apply(cx: &mut TestAp
     );
     std::fs::remove_file(patch_path).unwrap();
     std::fs::remove_file(export).unwrap();
+}
+
+/// Runs 比较引用 from the command palette (⇧⌘P) with the first matching row.
+fn run_compare_revisions_from_palette(cx: &mut TestAppContext, handle: WindowHandle<Root>) {
+    cx.update(|cx| {
+        cx.bind_keys([gpui_kit::KeyBinding::new(
+            "cmd-shift-p",
+            commands::ShowAllCommands,
+            Some("WorkspaceEditor"),
+        )])
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("cmd-shift-p", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.input("比较引用", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("pick-row", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn the_command_palette_opens_the_revision_comparison(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let f = Fixture::new("palette");
+    std::fs::write(f.0.join("a.txt"), "old\n").unwrap();
+    f.commit("old");
+    let (handle, this) = open(cx, f.0.clone());
+    settle(cx, Some(handle), |cx| {
+        this.read_with(cx, |p, _| !p.groups.is_empty())
+    });
+    let path = f.0.join("a.txt");
+    cx.update_window(handle.into(), |_, window, cx| {
+        this.update(cx, |p, cx| p.open_file(path, Some(f.0.clone()), window, cx));
+    })
+    .unwrap();
+    settle(cx, Some(handle), |cx| {
+        this.read_with(cx, |p, _| p.documents.len() == 1)
+    });
+    run_compare_revisions_from_palette(cx, handle);
+    this.read_with(cx, |p, _| {
+        assert!(
+            p.diff.review.comparison.open,
+            "the palette command must open the comparison panel; message={:?}",
+            p.message
+        );
+    });
+}
+
+#[gpui_kit::test]
+async fn the_palette_comparison_falls_back_to_the_only_repository(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let parent = Fixture::dir("palette-parent");
+    let repo_dir = parent.0.join("repo");
+    std::fs::create_dir(&repo_dir).unwrap();
+    let repo = Fixture::init(repo_dir.clone());
+    std::fs::write(repo.0.join("a.txt"), "old\n").unwrap();
+    repo.commit("old");
+    let (handle, this) = open(cx, parent.0.clone());
+    settle(cx, Some(handle), |cx| {
+        this.read_with(cx, |p, _| p.groups.len() == 1)
+    });
+    this.read_with(cx, |p, _| {
+        assert!(p.documents.is_empty());
+        assert_eq!(
+            p.active_group(),
+            None,
+            "the root is outside every repository"
+        );
+    });
+    run_compare_revisions_from_palette(cx, handle);
+    this.read_with(cx, |p, _| {
+        assert!(
+            p.diff.review.comparison.open,
+            "the only repository must be used; message={:?}",
+            p.message
+        );
+        assert_eq!(
+            p.diff.review.comparison.repo.as_ref().unwrap().worktree,
+            repo_dir
+        );
+    });
+}
+
+/// Index of the picker row labelled `label` among the rows currently shown.
+fn picker_row(p: &Workbench, label: &str) -> Option<usize> {
+    let (items, filtered) = p.quick_open.as_ref()?.items.as_ref()?;
+    filtered.iter().position(|i| items[*i].label == label)
+}
+
+fn pick_revision(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<Root>,
+    this: &Entity<Workbench>,
+    button: &'static str,
+    label: &str,
+) {
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(button, cx);
+    })
+    .unwrap();
+    settle(cx, Some(handle), |cx| {
+        this.read_with(cx, |p, _| picker_row(p, label).is_some())
+    });
+    let row = this.read_with(cx, |p, _| picker_row(p, label).unwrap());
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("pick-row", row), cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn comparison_inputs_pick_branches(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let f = Fixture::new("pick-branches");
+    std::fs::write(f.0.join("a.txt"), "old\n").unwrap();
+    f.commit("old");
+    f.git(&["checkout", "-q", "-b", "feature"]);
+    std::fs::write(f.0.join("b.txt"), "only on feature\n").unwrap();
+    f.commit("feature work");
+    f.git(&["checkout", "-q", "main"]);
+    let (handle, this) = open(cx, f.0.clone());
+    settle(cx, Some(handle), |cx| {
+        this.read_with(cx, |p, _| !p.groups.is_empty())
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        this.update(cx, |p, cx| p.open_revision_comparison(0, window, cx));
+    })
+    .unwrap();
+    pick_revision(cx, handle, &this, "comparison-base-pick", "feature");
+    settle(cx, Some(handle), |cx| {
+        this.read_with(cx, |p, _| p.diff.review.comparison.comparison.is_some())
+    });
+    this.read_with(cx, |p, cx| {
+        let state = &p.diff.review.comparison;
+        assert!(
+            p.quick_open.is_none(),
+            "choosing a branch closes the picker"
+        );
+        assert_eq!(state.base.read(cx).value().as_ref(), "feature");
+        assert!(!state.loading);
+        let files: Vec<_> = state
+            .comparison
+            .as_ref()
+            .unwrap()
+            .files
+            .iter()
+            .map(|file| file.path.clone())
+            .collect();
+        assert_eq!(files, [PathBuf::from("b.txt")]);
+    });
+    pick_revision(cx, handle, &this, "comparison-target-pick", "main");
+    settle(cx, Some(handle), |cx| {
+        this.read_with(cx, |p, _| p.diff.review.comparison.comparison.is_some())
+    });
+    this.read_with(cx, |p, cx| {
+        let state = &p.diff.review.comparison;
+        assert_eq!(state.base.read(cx).value().as_ref(), "feature");
+        assert_eq!(state.target.read(cx).value().as_ref(), "main");
+        assert!(!state.loading);
+    });
 }

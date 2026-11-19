@@ -1,5 +1,7 @@
 //! Comparison and history entry points. All reads and patch construction run off the UI thread.
+use super::quick_open::{Pick, PickIcon, PickItem};
 use super::*;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
@@ -23,6 +25,32 @@ enum Panel {
     Revisions,
     History,
     Patch,
+}
+
+/// An input with its branch-picker button on the right.
+fn revision_field(input: &Entity<InputState>, pick: Button) -> Div {
+    h_flex()
+        .flex_1()
+        .min_w(theme::DIFF_CONTEXT_MIN_WIDTH)
+        .gap_1()
+        .child(div().flex_1().min_w_0().child(Input::new(input).small()))
+        .child(pick)
+}
+
+fn pick_button(id: &'static str, label: &'static str) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(IconName::ChevronDown)
+        .tooltip(label)
+        .accessibility_label(label)
+}
+
+/// Which of the two revision inputs a branch picker fills.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RevisionSlot {
+    Base,
+    Target,
 }
 
 pub(super) struct ComparisonState {
@@ -385,6 +413,82 @@ impl Workbench {
             input.select_all(window, cx);
         });
         cx.notify();
+    }
+
+    /// Lists the repository's branches (local first, then remote) to fill one revision input.
+    pub(super) fn show_comparison_revision_picker(
+        &mut self,
+        slot: RevisionSlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(repo) = self.diff.review.comparison.repo.clone() else {
+            return;
+        };
+        let service = self.service.clone();
+        let job = cx.background_spawn({
+            let repo = repo.clone();
+            async move { service.branches(&repo, &AtomicBool::new(false)) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let branches = job.await;
+            let _ = this.update_in(cx, |this, window, cx| match branches {
+                Ok(branches) => {
+                    let (locals, remotes): (Vec<_>, Vec<_>) =
+                        branches.into_iter().partition(|branch| !branch.remote);
+                    let items = locals
+                        .into_iter()
+                        .chain(remotes)
+                        .map(|branch| PickItem {
+                            detail: branch.subject.replace(SINGLE_LINE, " "),
+                            icon: PickIcon::Lucide(IconName::GitBranch),
+                            keys: Vec::new(),
+                            pick: Pick::Revision {
+                                slot,
+                                revision: branch.name.clone(),
+                            },
+                            label: branch.name,
+                        })
+                        .collect();
+                    let name = repo.worktree.file_name().unwrap_or_default();
+                    let placeholder = match slot {
+                        RevisionSlot::Base => format!("选择基线分支（{}）", name.to_string_lossy()),
+                        RevisionSlot::Target => {
+                            format!("选择目标分支（{}）", name.to_string_lossy())
+                        }
+                    };
+                    this.open_picker(items, placeholder, "没有匹配的分支", window, cx);
+                }
+                Err(error) => {
+                    this.message = format!("无法列出分支：{error}");
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Writes the picked branch into its input and lists the changed files straight away.
+    pub(super) fn choose_comparison_revision(
+        &mut self,
+        slot: RevisionSlot,
+        revision: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &mut self.diff.review.comparison;
+        if !state.open || state.repo.is_none() {
+            return;
+        }
+        let input = match slot {
+            RevisionSlot::Base => state.base.clone(),
+            RevisionSlot::Target => state.target.clone(),
+        };
+        // `set_value` emits no Change event, so the stale result is dropped here.
+        input.update(cx, |input, cx| input.set_value(revision, window, cx));
+        state.invalidate_result();
+        cx.notify();
+        self.run_revision_comparison(window, cx);
     }
 
     fn run_revision_comparison(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -964,18 +1068,30 @@ impl Workbench {
                         .gap_2()
                         .px_2()
                         .pb_2()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(theme::DIFF_CONTEXT_MIN_WIDTH)
-                                .child(Input::new(&state.base).small()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(theme::DIFF_CONTEXT_MIN_WIDTH)
-                                .child(Input::new(&state.target).small()),
-                        )
+                        .child(revision_field(
+                            &state.base,
+                            pick_button("comparison-base-pick", "选择基线分支").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.show_comparison_revision_picker(
+                                        RevisionSlot::Base,
+                                        window,
+                                        cx,
+                                    )
+                                }),
+                            ),
+                        ))
+                        .child(revision_field(
+                            &state.target,
+                            pick_button("comparison-target-pick", "选择目标分支").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.show_comparison_revision_picker(
+                                        RevisionSlot::Target,
+                                        window,
+                                        cx,
+                                    )
+                                }),
+                            ),
+                        ))
                         .child(
                             Button::new("comparison-mode")
                                 .ghost()
