@@ -522,6 +522,40 @@ async fn comparison_inputs_pick_branches(cx: &mut TestAppContext) {
         this.update(cx, |p, cx| p.open_revision_comparison(0, window, cx));
     })
     .unwrap();
+    // The picker drops down from its button instead of opening centered over the window.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("comparison-base-pick", cx);
+    })
+    .unwrap();
+    settle(cx, Some(handle), |cx| {
+        this.read_with(cx, |p, _| picker_row(p, "feature").is_some())
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let button = window.find("comparison-base-pick").bounds();
+        let panel = window.find("quick-open").bounds();
+        let viewport = window.viewport_size();
+        assert!(
+            panel.top() >= button.bottom() - px(1.),
+            "panel {panel:?} must start below the button {button:?}"
+        );
+        assert!(
+            (panel.right() - button.right()).abs() <= px(1.),
+            "panel {panel:?} must be right-aligned with the button {button:?}"
+        );
+        assert!(
+            panel.right() <= viewport.width,
+            "panel {panel:?} overflows the window {viewport:?}"
+        );
+        assert!(
+            panel.left() >= theme::QUICK_OPEN_EDGE,
+            "panel {panel:?} leaves less than the edge gap"
+        );
+        this.update(cx, |p, cx| p.close_quick_open(window, cx));
+    })
+    .unwrap();
+    this.read_with(cx, |p, _| assert!(p.quick_open.is_none()));
     pick_revision(cx, handle, &this, "comparison-base-pick", "feature");
     settle(cx, Some(handle), |cx| {
         this.read_with(cx, |p, _| p.diff.review.comparison.comparison.is_some())

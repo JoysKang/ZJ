@@ -80,6 +80,10 @@ pub const QUICK_OPEN_ROWS: usize = 12;
 pub const QUICK_OPEN_ROW_HEIGHT: Pixels = px(40.);
 pub const QUICK_OPEN_EMPTY_HEIGHT: Pixels = px(64.);
 pub const QUICK_OPEN_INPUT_HEIGHT: Pixels = px(48.);
+/// Gap kept between a picker anchored to a button and the window edge.
+pub const QUICK_OPEN_EDGE: Pixels = px(8.);
+/// Size of the point a mouse or touch click anchors a picker to (no element bounds exist).
+pub const QUICK_OPEN_ANCHOR_POINT: Pixels = px(1.);
 /// Compact native menus grow with their content, up to a readable line width.
 pub const MENU_MIN_WIDTH: Pixels = px(144.);
 pub const MENU_MAX_WIDTH: Pixels = px(360.);

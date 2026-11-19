@@ -1,5 +1,5 @@
 //! Comparison and history entry points. All reads and patch construction run off the UI thread.
-use super::quick_open::{Pick, PickIcon, PickItem};
+use super::quick_open::{Pick, PickIcon, PickItem, picker_anchor};
 use super::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -10,8 +10,10 @@ use gpui_kit::component::{
     v_flex,
 };
 use std::{
+    cell::Cell,
     io::{self, Write},
     path::Path,
+    rc::Rc,
 };
 use workspace_editor_git::{Comparison, ComparisonMode, FileHistoryEntry};
 
@@ -28,7 +30,7 @@ enum Panel {
 }
 
 /// An input with its branch-picker button on the right.
-fn revision_field(input: &Entity<InputState>, pick: Button) -> Div {
+fn revision_field(input: &Entity<InputState>, pick: impl IntoElement) -> Div {
     h_flex()
         .flex_1()
         .min_w(theme::DIFF_CONTEXT_MIN_WIDTH)
@@ -44,6 +46,33 @@ fn pick_button(id: &'static str, label: &'static str) -> Button {
         .icon(IconName::ChevronDown)
         .tooltip(label)
         .accessibility_label(label)
+}
+
+/// The pick button plus the list anchored under it. A pointer click carries no element bounds,
+/// so the button remembers where it was painted; the list then starts below the field instead
+/// of at the pointer inside it.
+fn anchored_pick_button(
+    id: &'static str,
+    label: &'static str,
+    slot: RevisionSlot,
+    cx: &mut Context<Workbench>,
+) -> Div {
+    let painted = Rc::new(Cell::new(None));
+    let prepaint = painted.clone();
+    let click = painted.clone();
+    let button = pick_button(id, label).on_click(cx.listener(
+        move |this, event: &ClickEvent, window, cx| {
+            let anchor = click.get().unwrap_or_else(|| picker_anchor(event));
+            this.show_comparison_revision_picker(slot, anchor, window, cx);
+        },
+    ));
+    div()
+        .on_children_prepainted(move |bounds, _, _| {
+            if let Some(bounds) = bounds.first() {
+                prepaint.set(Some(*bounds));
+            }
+        })
+        .child(button)
 }
 
 /// Which of the two revision inputs a branch picker fills.
@@ -419,6 +448,7 @@ impl Workbench {
     pub(super) fn show_comparison_revision_picker(
         &mut self,
         slot: RevisionSlot,
+        anchor: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -457,7 +487,7 @@ impl Workbench {
                             format!("选择目标分支（{}）", name.to_string_lossy())
                         }
                     };
-                    this.open_picker(items, placeholder, "没有匹配的分支", window, cx);
+                    this.open_picker_at(items, placeholder, "没有匹配的分支", anchor, window, cx);
                 }
                 Err(error) => {
                     this.message = format!("无法列出分支：{error}");
@@ -1070,26 +1100,20 @@ impl Workbench {
                         .pb_2()
                         .child(revision_field(
                             &state.base,
-                            pick_button("comparison-base-pick", "选择基线分支").on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.show_comparison_revision_picker(
-                                        RevisionSlot::Base,
-                                        window,
-                                        cx,
-                                    )
-                                }),
+                            anchored_pick_button(
+                                "comparison-base-pick",
+                                "选择基线分支",
+                                RevisionSlot::Base,
+                                cx,
                             ),
                         ))
                         .child(revision_field(
                             &state.target,
-                            pick_button("comparison-target-pick", "选择目标分支").on_click(
-                                cx.listener(|this, _, window, cx| {
-                                    this.show_comparison_revision_picker(
-                                        RevisionSlot::Target,
-                                        window,
-                                        cx,
-                                    )
-                                }),
+                            anchored_pick_button(
+                                "comparison-target-pick",
+                                "选择目标分支",
+                                RevisionSlot::Target,
+                                cx,
                             ),
                         ))
                         .child(

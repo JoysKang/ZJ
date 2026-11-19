@@ -86,6 +86,10 @@ impl RecentFiles {
 #[path = "recent_files_tests.rs"]
 mod recent_files_tests;
 
+#[cfg(test)]
+#[path = "quick_open_anchor_tests.rs"]
+mod quick_open_anchor_tests;
+
 /// A row of a symbol, location, command or branch list. `keys` are keycap labels of the
 /// command's shortcut (empty when it has none or the row is not a command).
 pub(super) struct PickItem {
@@ -194,6 +198,8 @@ pub(super) struct QuickOpen {
     /// `Some` for a symbol / location / command list: the items and the matching indexes.
     pub(super) items: Option<(Vec<PickItem>, Vec<usize>)>,
     empty_note: &'static str,
+    /// Window bounds of the button a picker drops down from; `None` centers the panel.
+    anchor: Option<Bounds<Pixels>>,
     selected: usize,
     generation: u64,
     task: Option<Task<()>>,
@@ -299,6 +305,7 @@ impl Workbench {
             results: Vec::new(),
             items: None,
             empty_note: "",
+            anchor: None,
             selected: 0,
             generation: 0,
             task: None,
@@ -314,6 +321,31 @@ impl Workbench {
         items: Vec<PickItem>,
         placeholder: String,
         empty_note: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_picker_with(items, placeholder, empty_note, None, window, cx);
+    }
+
+    /// Like [`Self::open_picker`], dropped down below (or above) the `anchor` button.
+    pub(super) fn open_picker_at(
+        &mut self,
+        items: Vec<PickItem>,
+        placeholder: String,
+        empty_note: &'static str,
+        anchor: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_picker_with(items, placeholder, empty_note, Some(anchor), window, cx);
+    }
+
+    fn open_picker_with(
+        &mut self,
+        items: Vec<PickItem>,
+        placeholder: String,
+        empty_note: &'static str,
+        anchor: Option<Bounds<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -342,6 +374,7 @@ impl Workbench {
             results: Vec::new(),
             items: Some((items, all)),
             empty_note,
+            anchor,
             selected: 0,
             generation: 0,
             task: None,
@@ -886,9 +919,17 @@ impl Workbench {
             - theme::QUICK_OPEN_INPUT_HEIGHT
             - theme::ROW_HEIGHT
             - theme::ROW_INSET * 2.;
-        let visible = count.min(
-            ((available / theme::QUICK_OPEN_ROW_HEIGHT).floor() as usize)
-                .clamp(1, theme::QUICK_OPEN_ROWS),
+        let layout = quick
+            .anchor
+            .map(|anchor| anchored_layout(anchor, window.viewport_size(), count));
+        let visible = layout.map_or_else(
+            || {
+                count.min(
+                    ((available / theme::QUICK_OPEN_ROW_HEIGHT).floor() as usize)
+                        .clamp(1, theme::QUICK_OPEN_ROWS),
+                )
+            },
+            |layout| layout.visible,
         );
         let query_empty = quick.input.read(cx).value().trim().is_empty();
         let note = if count > 0 {
@@ -1002,6 +1043,29 @@ impl Workbench {
                             .child(format!("{count} 项")),
                     ),
             );
+        if let Some(layout) = layout {
+            // The backdrop spans the window, so the layout's window coordinates apply as is.
+            return Some(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| this.close_quick_open(window, cx)),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(layout.left)
+                            .top(layout.top)
+                            .w(layout.width)
+                            .child(panel),
+                    )
+                    .into_any_element(),
+            );
+        }
         Some(
             div()
                 .absolute()
@@ -1020,6 +1084,74 @@ impl Workbench {
                 .child(panel)
                 .into_any_element(),
         )
+    }
+}
+
+/// Where a picker opened from a button lands, in window coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct AnchoredLayout {
+    left: Pixels,
+    top: Pixels,
+    width: Pixels,
+    /// Rows of the result list shown (0 when the list is empty and a note is shown instead).
+    visible: usize,
+}
+
+/// The element a click came from, as the bounds a picker drops down from. A keyboard click
+/// knows its element; a pointer click only the point, which stands in for a tiny button.
+pub(super) fn picker_anchor(event: &ClickEvent) -> Bounds<Pixels> {
+    let point = |position| {
+        Bounds::new(
+            position,
+            size(
+                theme::QUICK_OPEN_ANCHOR_POINT,
+                theme::QUICK_OPEN_ANCHOR_POINT,
+            ),
+        )
+    };
+    match event {
+        ClickEvent::Keyboard(event) => event.bounds,
+        ClickEvent::Mouse(event) => point(event.up.position),
+        ClickEvent::Touch(event) => point(event.position),
+    }
+}
+
+/// Right-aligns the panel with `anchor` and drops it below, keeping `QUICK_OPEN_EDGE` from the
+/// window sides. Without room below for the input, two rows and the footer it opens above.
+fn anchored_layout(anchor: Bounds<Pixels>, viewport: Size<Pixels>, count: usize) -> AnchoredLayout {
+    let edge = theme::QUICK_OPEN_EDGE;
+    let width = theme::QUICK_OPEN_WIDTH.min((viewport.width - edge * 2.).max(Pixels::ZERO));
+    let left = (anchor.right() - width)
+        .min(viewport.width - width - edge)
+        .max(edge);
+    let chrome = theme::QUICK_OPEN_INPUT_HEIGHT + theme::ROW_HEIGHT + theme::ROW_INSET * 2.;
+    let rows = |available: Pixels| {
+        ((available / theme::QUICK_OPEN_ROW_HEIGHT).floor().max(0.) as usize)
+            .clamp(1, theme::QUICK_OPEN_ROWS)
+    };
+    let below = anchor.bottom() + theme::ROW_INSET;
+    let below_space = viewport.height - below - chrome;
+    let (top, visible) = if below_space >= theme::QUICK_OPEN_ROW_HEIGHT * 2. {
+        (below, count.min(rows(below_space)))
+    } else {
+        let above_space = anchor.top() - theme::ROW_INSET - edge - chrome;
+        let visible = count.min(rows(above_space));
+        let list = if count > 0 {
+            theme::QUICK_OPEN_ROW_HEIGHT * visible as f32
+        } else {
+            theme::QUICK_OPEN_EMPTY_HEIGHT
+        };
+        let height = theme::QUICK_OPEN_INPUT_HEIGHT + list + theme::ROW_HEIGHT;
+        (
+            (anchor.top() - height - theme::ROW_INSET).max(edge),
+            visible,
+        )
+    };
+    AnchoredLayout {
+        left,
+        top,
+        width,
+        visible,
     }
 }
 
