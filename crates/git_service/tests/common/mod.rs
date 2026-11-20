@@ -11,7 +11,9 @@ pub fn hermetic() {
             std::env::temp_dir().join(format!("zj-test-gitconfig-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let config = dir.join("gitconfig");
-        fs::write(&config, "").unwrap();
+        // Git 2.38+ refuses `file` transport for submodule clones; every fixture is a local
+        // repository, so the hermetic config allows it for the Git processes the tests start.
+        fs::write(&config, "[protocol \"file\"]\n\tallow = always\n").unwrap();
         // SAFETY: every test calls this first, so while it runs the other test threads are
         // either blocked on the Once or not started; none reads the environment or spawns a
         // process concurrently. The harness itself read its variables before starting tests.

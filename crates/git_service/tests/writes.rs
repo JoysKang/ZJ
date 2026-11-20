@@ -1058,7 +1058,17 @@ fn git_in_tests_sees_no_user_or_system_config() {
         .output()
         .unwrap();
     let listed = String::from_utf8_lossy(&listed.stdout);
-    assert!(listed.trim().is_empty(), "{listed}");
+    // The hermetic config holds only the `file` protocol allowance the local fixtures need;
+    // nothing may come from the user's or the system's configuration.
+    let mut lines = listed.lines();
+    assert!(
+        lines
+            .next()
+            .is_some_and(|line| line.contains("protocol.file.allow=always")
+                && line.contains("zj-test-gitconfig-")),
+        "{listed}"
+    );
+    assert!(lines.next().is_none(), "{listed}");
 }
 
 #[test]
