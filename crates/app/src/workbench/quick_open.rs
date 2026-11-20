@@ -324,7 +324,29 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_picker_with(items, placeholder, empty_note, None, window, cx);
+        self.open_picker_with(
+            items,
+            placeholder,
+            empty_note,
+            None,
+            String::new(),
+            window,
+            cx,
+        );
+    }
+
+    /// Like [`Self::open_picker`], with `initial` already in the field and selected so typing
+    /// replaces it.
+    pub(super) fn open_picker_prefilled(
+        &mut self,
+        items: Vec<PickItem>,
+        placeholder: String,
+        empty_note: &'static str,
+        initial: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_picker_with(items, placeholder, empty_note, None, initial, window, cx);
     }
 
     /// Like [`Self::open_picker`], dropped down below (or above) the `anchor` button.
@@ -337,15 +359,25 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_picker_with(items, placeholder, empty_note, Some(anchor), window, cx);
+        self.open_picker_with(
+            items,
+            placeholder,
+            empty_note,
+            Some(anchor),
+            String::new(),
+            window,
+            cx,
+        );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn open_picker_with(
         &mut self,
         items: Vec<PickItem>,
         placeholder: String,
         empty_note: &'static str,
         anchor: Option<Bounds<Pixels>>,
+        initial: String,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -354,7 +386,13 @@ impl Workbench {
             None => window.focused(cx),
         };
         let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        input.update(cx, |input, cx| input.focus(window, cx));
+        input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            if !initial.is_empty() {
+                input.set_value(initial, window, cx);
+                input.select_all(window, cx);
+            }
+        });
         let subscription = cx.subscribe_in(
             &input,
             window,

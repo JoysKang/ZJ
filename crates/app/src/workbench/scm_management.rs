@@ -65,10 +65,79 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_picker(
-            vec![item(repo, "输入后按 Enter 继续", title, step)],
+        self.open_text_step(
+            repo,
+            "输入后按 Enter 继续".into(),
             title.into(),
+            title.into(),
+            step,
+            String::new(),
+            window,
+            cx,
+        );
+    }
+
+    /// The one-row picker that asks for a value: the label says what Enter does, the detail
+    /// keeps the context once the field holds a value, and `initial` is selected so typing
+    /// replaces it.
+    #[allow(clippy::too_many_arguments)]
+    fn open_text_step(
+        &mut self,
+        repo: &RepoId,
+        label: String,
+        detail: String,
+        placeholder: String,
+        step: GitFlowStep,
+        initial: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_picker_prefilled(
+            vec![item(repo, label, detail, step)],
+            placeholder,
             "",
+            initial,
+            window,
+            cx,
+        );
+    }
+
+    /// The checked-out branch as the last status query reported it; `None` when detached.
+    fn current_branch(&self, repo: &RepoId) -> Option<String> {
+        self.groups
+            .get(self.group_of(repo)?)?
+            .status
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .branch
+            .clone()
+            .filter(|branch| branch != "(detached)")
+    }
+
+    /// Asks for the remote branch name, filled with the checked-out branch: publishing under
+    /// the same name is the normal case, so Enter alone confirms it.
+    fn open_publish_target(
+        &mut self,
+        repo: &RepoId,
+        remote: String,
+        url: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let branch = self.current_branch(repo);
+        let label = match branch.as_deref() {
+            Some(branch) => format!("按 Enter 发布到 {remote}/{branch}"),
+            None => "输入后按 Enter 继续".to_string(),
+        };
+        let detail = redact_git_output(&format!("实际推送地址：{url}"));
+        self.open_text_step(
+            repo,
+            label,
+            detail,
+            format!("发布到 {remote}：输入远端分支名（例如 main）"),
+            GitFlowStep::PublishTarget { remote, url },
+            branch.unwrap_or_default(),
             window,
             cx,
         );
@@ -100,6 +169,18 @@ impl Workbench {
                     return;
                 }
                 match result {
+                    // One remote is not a choice: go straight to the target name. The push URL
+                    // is still shown there and again in the confirmation before the write.
+                    Ok(remotes) if remotes.len() == 1 && remotes[0].push_urls.len() == 1 => {
+                        let remote = &remotes[0];
+                        this.open_publish_target(
+                            &repo.id,
+                            remote.name.clone(),
+                            remote.push_urls[0].clone(),
+                            window,
+                            cx,
+                        );
+                    }
                     Ok(remotes) if !remotes.is_empty() => {
                         let items = remotes
                             .into_iter()
@@ -375,13 +456,7 @@ impl Workbench {
         }
         let operation = match step {
             GitFlowStep::PublishRemote { remote, url } => {
-                self.git_text_step(
-                    repo,
-                    &format!("发布到 {remote}：输入远端分支名（例如 main）"),
-                    GitFlowStep::PublishTarget { remote, url },
-                    window,
-                    cx,
-                );
+                self.open_publish_target(repo, remote, url, window, cx);
                 return;
             }
             GitFlowStep::PublishTarget { remote, url } => WriteOperation::PublishBranch {
