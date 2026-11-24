@@ -3171,6 +3171,43 @@ async fn the_repository_filter_hides_and_restores_repositories(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+async fn the_repository_filter_shares_the_header_row_and_the_list_starts_below_it(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let repo = fixture("filter-header", 0);
+    let (window, this) = open(cx, repo.clone());
+    show_scm(cx, &this);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let header = window.find("sidebar-title").bounds();
+        let field = window.find("scm-filter").bounds();
+        let panel = window.find("scm-panel").bounds();
+        assert!(
+            field.top() >= header.top() && field.bottom() <= header.bottom(),
+            "the filter is outside the 仓库 header row: {field:?} vs {header:?}"
+        );
+        assert!(
+            field.size.height < header.size.height,
+            "the filter fills the header row and has no breathing space: {field:?}"
+        );
+        assert_eq!(
+            field.center().y,
+            header.center().y,
+            "the filter is not centered in the header row"
+        );
+        assert!(field.right() <= header.right());
+        assert_eq!(
+            panel.top(),
+            header.bottom(),
+            "the list does not start under the header row"
+        );
+    })
+    .unwrap();
+    let _ = std::fs::remove_dir_all(repo.parent().unwrap());
+}
+
+#[gpui_kit::test]
 async fn the_repository_filter_matches_part_of_a_name_ignoring_case(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let repo = fixture("filter-part", 0);

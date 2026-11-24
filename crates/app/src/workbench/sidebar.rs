@@ -239,17 +239,20 @@ impl Workbench {
                 sidebar.child(
                     h_flex()
                         .id("sidebar-title")
+                        .test_support()
                         .group("sidebar-title")
                         .h(theme::SECTION_HEIGHT)
                         .flex_shrink_0()
                         .pl(theme::TREE_BASE)
                         .pr_2()
-                        .justify_between()
+                        .gap_2()
                         .text_size(theme::TEXT_SECTION)
                         .text_color(colors.muted)
-                        .child("仓库")
+                        .child(div().flex_shrink_0().child("仓库"))
+                        .child(self.scm_filter_field(cx))
                         .child(
                             h_flex()
+                                .flex_shrink_0()
                                 .gap_1()
                                 .child(
                                     Button::new("refresh-git")

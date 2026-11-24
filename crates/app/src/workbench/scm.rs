@@ -403,11 +403,42 @@ impl Workbench {
         }
     }
 
+    /// The repository filter, drawn in the sidebar header beside 「仓库」: a 20 px field with a
+    /// search icon, and Escape empties it and hands focus back to the list.
+    pub(super) fn scm_filter_field(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = theme::colors(cx);
+        div()
+            .id("scm-filter")
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape"
+                    && this.scm_filter.read(cx).focus_handle(cx).is_focused(window)
+                {
+                    this.scm_clear_filter(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                Input::new(&self.scm_filter)
+                    .xsmall()
+                    .text_size(theme::TEXT_SECTION)
+                    .prefix(
+                        Icon::new(IconName::Search)
+                            .size(theme::SMALL_ICON_SIZE)
+                            .text_color(colors.muted),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub(super) fn render_scm(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme::colors(cx);
         let status_line = self.scm_status_line();
         v_flex()
             .id("scm-panel")
+            .test_support()
             .track_focus(&self.scm_focus)
             .key_context("SourceControl")
             .on_action(cx.listener(|this, _: &ScmNext, window, cx| {
@@ -447,24 +478,6 @@ impl Workbench {
             }))
             .size_full()
             .min_h_0()
-            .child(
-                div()
-                    .id("scm-filter")
-                    .test_support()
-                    .w_full()
-                    .flex_shrink_0()
-                    .px_2()
-                    .py_1()
-                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape"
-                            && this.scm_filter.read(cx).focus_handle(cx).is_focused(window)
-                        {
-                            this.scm_clear_filter(window, cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .child(Input::new(&self.scm_filter).small()),
-            )
             .when_some(status_line, |view, line| {
                 let errors = !self.issues.is_empty();
                 // The error count is a real Button, so Tab reaches it and Enter or Space
