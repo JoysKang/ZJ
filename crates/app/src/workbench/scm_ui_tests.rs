@@ -3110,3 +3110,91 @@ async fn scm_file_rows_answer_the_keyboard(cx: &mut TestAppContext) {
     });
     let _ = std::fs::remove_dir_all(repo.parent().unwrap());
 }
+
+fn show_scm(cx: &mut TestAppContext, this: &Entity<Workbench>) {
+    this.update(cx, |p, cx| {
+        p.sidebar = Sidebar::SourceControl;
+        p.rebuild_rows();
+        cx.notify();
+    });
+}
+
+#[gpui_kit::test]
+async fn the_repository_filter_hides_and_restores_repositories(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo = fixture("filter", 0);
+    let (window, this) = open(cx, repo.clone());
+    show_scm(cx, &this);
+    assert_eq!(rows(cx, &this), ["repo", "message"]);
+    this.read_with(cx, |p, _| assert_eq!(p.scm_status_line(), None));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("scm-filter", cx);
+        assert!(
+            this.read(cx)
+                .scm_filter
+                .read(cx)
+                .focus_handle(cx)
+                .is_focused(window),
+            "clicking the filter row did not focus the input"
+        );
+        window.input("不存在", cx);
+    })
+    .unwrap();
+    assert_eq!(rows(cx, &this), Vec::<String>::new());
+    this.read_with(cx, |p, _| {
+        assert_eq!(p.scm_filter_query, "不存在");
+        assert_eq!(p.scm_status_line().as_deref(), Some("没有匹配的仓库"));
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("scm-status-line").is_some());
+        window.press("escape", cx);
+    })
+    .unwrap();
+    assert_eq!(rows(cx, &this), ["repo", "message"]);
+    cx.update_window(window.into(), |_, window, cx| {
+        let this = this.read(cx);
+        assert_eq!(this.scm_filter.read(cx).value().as_ref(), "");
+        assert!(this.scm_filter_query.is_empty());
+        assert_eq!(this.scm_status_line(), None);
+        assert!(
+            this.scm_focus.is_focused(window),
+            "focus stayed in the filter"
+        );
+        window.render_frame(cx);
+        assert!(window.try_find("scm-status-line").is_none());
+    })
+    .unwrap();
+    let _ = std::fs::remove_dir_all(repo.parent().unwrap());
+}
+
+#[gpui_kit::test]
+async fn the_repository_filter_matches_part_of_a_name_ignoring_case(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo = fixture("filter-part", 0);
+    let (window, this) = open(cx, repo.clone());
+    show_scm(cx, &this);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("scm-filter", cx);
+        window.input("  REP ", cx);
+    })
+    .unwrap();
+    this.read_with(cx, |p, _| assert_eq!(p.scm_filter_query, "rep"));
+    assert_eq!(rows(cx, &this), ["repo", "message"]);
+    this.read_with(cx, |p, _| assert_eq!(p.scm_status_line(), None));
+
+    // Other keys stay with the input: Escape is the only one the filter row answers.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press("a", cx);
+    })
+    .unwrap();
+    this.read_with(cx, |p, cx| {
+        assert_eq!(p.scm_filter.read(cx).value().as_ref(), "  REP a");
+        assert_eq!(p.scm_filter_query, "rep a");
+    });
+    assert_eq!(rows(cx, &this), Vec::<String>::new());
+    let _ = std::fs::remove_dir_all(repo.parent().unwrap());
+}

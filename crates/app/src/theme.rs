@@ -275,6 +275,9 @@ pub struct Palette {
     pub input_bg: u32,
     pub border: u32,
     pub hover: u32,
+    /// Whole-row hover in the commit graph: a stronger fill than `hover` so the
+    /// graph (left) and text (right) halves of a wide row read as one row.
+    pub graph_hover: u32,
     /// Selected row; distinct from hover, drawn with `selected_fg`.
     pub selected: u32,
     pub selected_fg: u32,
@@ -339,6 +342,7 @@ pub const DARK: Palette = Palette {
     input_bg: 0x003847,
     border: 0x073642,
     hover: 0x003846,
+    graph_hover: 0x06424f,
     selected: 0x005a6f,
     selected_fg: 0xffffff,
     active_line: 0x073642,
@@ -395,6 +399,7 @@ pub const LIGHT: Palette = Palette {
     input_bg: 0xfafbfc,
     border: 0xe1e4e8,
     hover: 0xebf0f4,
+    graph_hover: 0xd8e0ea,
     selected: 0xd3d9e3,
     selected_fg: 0x242629,
     active_line: 0xf6f8fa,
@@ -569,6 +574,9 @@ pub struct Colors {
     pub input_bg: Hsla,
     pub border: Hsla,
     pub hover: Hsla,
+    /// Whole-row hover in the commit graph: stronger than `hover` so the graph
+    /// and text halves of a wide row read as one row.
+    pub graph_row_hover: Hsla,
     pub selected: Hsla,
     pub selected_fg: Hsla,
     pub foreground: Hsla,
@@ -654,6 +662,7 @@ impl Palette {
             input_bg: hsla(self.input_bg),
             border: hsla(self.border),
             hover: hsla(self.hover),
+            graph_row_hover: hsla(self.graph_hover),
             selected: hsla(self.selected),
             selected_fg: hsla(self.selected_fg),
             foreground: hsla(self.foreground),

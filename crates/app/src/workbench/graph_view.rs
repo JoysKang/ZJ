@@ -896,7 +896,9 @@ impl Workbench {
             .cursor_pointer()
             .text_size(theme::TEXT_CAPTION)
             .when(selected, |row| row.bg(colors.selected))
-            .when(!selected, |row| row.hover(|row| row.bg(colors.hover)))
+            .when(!selected, |row| {
+                row.hover(|row| row.bg(colors.graph_row_hover))
+            })
             .child(self.graph_lanes(index, graph, colors, cx))
             .children({
                 let lane = colors.graph_lanes[graph.rows[index].color % colors.graph_lanes.len()];
@@ -964,6 +966,14 @@ impl Workbench {
                     .child(time),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.graph_select(index, window, cx)))
+            .map(|row| {
+                #[cfg(test)]
+                let row = {
+                    use gpui_kit::test::TestSupportExt;
+                    row.test_support()
+                };
+                row
+            })
             .context_menu({
                 let weak = cx.weak_entity();
                 move |menu, _, cx| match weak.upgrade() {

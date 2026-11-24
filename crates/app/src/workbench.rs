@@ -3,7 +3,7 @@ use crate::theme;
 use gpui_kit::{
     base::TestSupportExt,
     component::{
-        input::{EditorState, InputEvent, TextareaState},
+        input::{EditorState, InputEvent, InputState, TextareaState},
         resizable::{
             ResizablePanelEvent, ResizableState, h_resizable, resizable_panel, v_resizable,
         },
@@ -518,6 +518,11 @@ pub struct Workbench {
     /// The file row the Source Control keyboard acts on (↑ / ↓, Return, Space, ⌘⌫).
     scm_selected: Option<scm::ScmSelection>,
     scm_focus: FocusHandle,
+    /// The Source Control sidebar's repository filter, and its trimmed, lower-cased text
+    /// (`fill_rows` has no `cx`, so it reads this cache instead of the input).
+    scm_filter: Entity<InputState>,
+    scm_filter_query: String,
+    _scm_filter_subscription: Subscription,
     search: search_view::SearchState,
     find: find_widget::FindState,
     /// The Settings tab's inputs; `Some` while the tab is open.
@@ -695,6 +700,17 @@ impl Workbench {
             .unwrap_or_else(|| format!("新窗口 {number}"));
         window.set_window_title(&format!("ZJ · {name}"));
         let search = search_view::SearchState::new(window, cx);
+        let scm_filter = cx.new(|cx| InputState::new(window, cx).placeholder("筛选仓库"));
+        let scm_filter_subscription = cx.subscribe(
+            &scm_filter,
+            |this: &mut Workbench, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.scm_filter_query = input.read(cx).value().trim().to_lowercase();
+                    this.rebuild_rows();
+                    cx.notify();
+                }
+            },
+        );
         let find = find_widget::FindState::new(window, cx);
         let sidebar_resize = cx.new(|_| ResizableState::default());
         let sidebar_resize_subscription = cx.subscribe(
@@ -774,6 +790,9 @@ impl Workbench {
             scm_list: ListState::new(0, ListAlignment::Top, theme::SCM_LIST_OVERDRAW),
             scm_selected: None,
             scm_focus: cx.focus_handle(),
+            scm_filter,
+            scm_filter_query: String::new(),
+            _scm_filter_subscription: scm_filter_subscription,
             search,
             find,
             settings_pane: None,
@@ -2345,8 +2364,17 @@ impl Workbench {
     fn fill_rows(&mut self) {
         self.rows.clear();
         let hide_clean = self.hide_clean_repos;
+        let query = self.scm_filter_query.as_str();
         let mut order: Vec<usize> = (0..self.groups.len())
             .filter(|g| !hide_clean || !self.groups[*g].clean())
+            .filter(|g| {
+                let path = &self.groups[*g].repo.worktree;
+                query.is_empty()
+                    || path
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().to_lowercase().contains(query))
+                    || path.to_string_lossy().to_lowercase().contains(query)
+            })
             .collect();
         // Status updates must not move repositories; full paths only break name ties.
         order.sort_by_key(|g| {

@@ -657,3 +657,70 @@ async fn a_commit_made_elsewhere_reloads_the_open_graph(cx: &mut TestAppContext)
     });
     let _ = std::fs::remove_dir_all(repo.parent().unwrap());
 }
+
+#[gpui_kit::test]
+async fn graph_row_hover_fills_the_whole_row_with_the_stronger_tint(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo = fixture("row-hover");
+    let (window, this) = open(cx, repo.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        this.update(cx, |p, cx| p.open_git_graph(0, window, cx));
+    })
+    .unwrap();
+    settle(cx, None, |cx| {
+        this.read_with(cx, |p, _| {
+            p.graph
+                .as_ref()
+                .is_some_and(|g| !g.loading && g.commits.len() == 4)
+        })
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let hover: gpui_kit::Background = theme::colors(cx).graph_row_hover.into();
+        let scale = window.scale_factor();
+        let first = window.find(("graph-row", 0usize)).bounds();
+        let second = window.find(("graph-row", 1usize)).bounds();
+        let covers = |window: &Window, bounds: gpui::Bounds<gpui::Pixels>| {
+            let center = bounds.center().scale(scale);
+            window.painted_quads().iter().any(|quad| {
+                quad.background == hover
+                    && quad.bounds.contains(&center)
+                    && quad.content_mask.bounds.contains(&center)
+            })
+        };
+        assert!(
+            !covers(window, first) && !covers(window, second),
+            "a graph row is tinted before the pointer is over it"
+        );
+
+        window.hover(("graph-row", 0usize), cx);
+        assert!(
+            covers(window, first),
+            "hovering a graph row did not paint graph_row_hover over its full width"
+        );
+        let row = window.find(("graph-row", 0usize)).bounds();
+        for x in [row.left() + gpui::px(1.), row.right() - gpui::px(1.)] {
+            let edge = gpui::point(x, row.center().y).scale(scale);
+            assert!(
+                window
+                    .painted_quads()
+                    .iter()
+                    .any(|quad| { quad.background == hover && quad.bounds.contains(&edge) }),
+                "the hover tint stops short of the row's edge"
+            );
+        }
+        assert!(!covers(window, second), "only the hovered row is tinted");
+
+        window.hover(("graph-row", 1usize), cx);
+        assert!(
+            covers(window, second),
+            "the pointer's new row is not tinted"
+        );
+        assert!(
+            !covers(window, first),
+            "the tint stayed on the row the pointer left"
+        );
+    })
+    .unwrap();
+    let _ = std::fs::remove_dir_all(repo.parent().unwrap());
+}

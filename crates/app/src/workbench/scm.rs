@@ -15,7 +15,7 @@ use gpui_kit::{
         Disableable, Icon, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         h_flex,
-        input::{Enter, Textarea},
+        input::{Enter, Input, Textarea},
         menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
         v_flex,
     },
@@ -380,22 +380,32 @@ impl Workbench {
             .into_any_element()
     }
 
-    pub(super) fn render_scm(&self, cx: &mut Context<Self>) -> AnyElement {
-        let colors = theme::colors(cx);
+    /// The note above the list: repository errors first, then "no match" for the filter,
+    /// then how many clean repositories are hidden.
+    pub(super) fn scm_status_line(&self) -> Option<String> {
         let hidden = if self.hide_clean_repos {
             self.groups.iter().filter(|g| g.clean()).count()
         } else {
             0
         };
-        let status_line = if !self.issues.is_empty() {
+        if !self.issues.is_empty() {
             Some(format!("{} 项仓库错误", self.issues.len()))
         } else if self.refresh_completed && self.groups.is_empty() && self.root.is_some() {
             Some("未发现 Git 仓库".into())
+        } else if !self.scm_filter_query.is_empty()
+            && !self.rows.iter().any(|row| matches!(row, Row::Group(_)))
+        {
+            Some("没有匹配的仓库".into())
         } else if hidden > 0 {
             Some(format!("已隐藏 {hidden} 个无变更的仓库"))
         } else {
             None
-        };
+        }
+    }
+
+    pub(super) fn render_scm(&self, cx: &mut Context<Self>) -> AnyElement {
+        let colors = theme::colors(cx);
+        let status_line = self.scm_status_line();
         v_flex()
             .id("scm-panel")
             .track_focus(&self.scm_focus)
@@ -437,6 +447,24 @@ impl Workbench {
             }))
             .size_full()
             .min_h_0()
+            .child(
+                div()
+                    .id("scm-filter")
+                    .test_support()
+                    .w_full()
+                    .flex_shrink_0()
+                    .px_2()
+                    .py_1()
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape"
+                            && this.scm_filter.read(cx).focus_handle(cx).is_focused(window)
+                        {
+                            this.scm_clear_filter(window, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(Input::new(&self.scm_filter).small()),
+            )
             .when_some(status_line, |view, line| {
                 let errors = !self.issues.is_empty();
                 // The error count is a real Button, so Tab reaches it and Enter or Space
@@ -625,7 +653,7 @@ impl Workbench {
                     .py(theme::SCM_LINE_PAD)
                     .text_size(theme::TEXT_BODY)
                     .line_height(theme::SCM_DETAIL_LINE)
-                    .font_weight(FontWeight::MEDIUM)
+                    .font_weight(FontWeight::SEMIBOLD)
                     .child(title_text),
             );
         let pending = group.write_pending;
@@ -1548,6 +1576,17 @@ impl Workbench {
     /// Enter and Space, so a focused control is never answered by the list instead.
     fn scm_keys_here(&self, window: &Window) -> bool {
         self.sidebar == Sidebar::SourceControl && self.scm_focus.is_focused(window)
+    }
+
+    /// Escape in the repository filter: empty it, show every repository again and hand the
+    /// focus back to the sidebar.
+    fn scm_clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scm_filter
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.scm_filter_query.clear();
+        self.rebuild_rows();
+        self.scm_focus.focus(window, cx);
+        cx.notify();
     }
 
     /// What the keyboard acts on at `index`, if that row is a file.
