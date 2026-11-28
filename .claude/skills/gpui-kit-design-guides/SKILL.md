@@ -19,7 +19,7 @@ metadata:
 3. Agent 产出界面前读 `Guidance for AI-generated interfaces`；交付前核对 `Accessibility checklist` 和 `Design review checklist`。清单用来判断设计，不等于已完成原生验收。
 4. 不按记忆编造 GPUI API。实现涉及的组件、方法和主题字段必须在项目锁定的 GPUI Kit 0.7.1／vendor 源码核实。
 
-指南中的网站相对链接和插图路径属于 `https://gpui-kit.com/docs/`／该站点，不是要求在项目里创建同名文件。`./coding-guides.md` 指官方 [Coding Guides](https://gpui-kit.com/docs/coding-guides.md)，本次未安装配套编码 skill。设计指南副本已完整提供，不需为使用本 skill 自动联网、安装工具或升级依赖。
+指南中的网站相对链接和插图路径属于 `https://gpui-kit.com/docs/`／该站点，不是要求在项目里创建同名文件。`./coding-guides.md` 指官方 [Coding Guides](https://gpui-kit.com/docs/coding-guides.md)，项目未安装配套编码 skill。设计指南副本已完整提供，不需为使用本 skill 自动联网、安装工具或升级依赖。
 
 ## ZJ 覆盖规则
 
@@ -60,5 +60,3 @@ metadata:
 - 无头布局测试用默认 test profile；窄窗口通过 `simulate_window_resize` 并断言真实视口或面板尺寸，不能仅调用 `Window::resize`。
 - 原生窗口检查须使用当前已授权、可用的验收方法；权限阻塞时如实说明，不绕过，也不以重建 HTML、浏览器截图或无头结果冒充原生通过。
 - 纯 skill／文档引入验证元数据、路径、引用、来源哈希、许可证、独立复核及差异空白即可，不因此运行 Rust 全量测试或打包。
-
-客户端加载本项目 skill 后，可用 `/gpui-kit-design-guides 审阅 SCM 操作反馈`，或要求「按 GPUI 设计指南修整这个界面」。当前会话列表尚未刷新时，在下一次项目会话中使用；不能声称未调用的 skill 已成功加载。
