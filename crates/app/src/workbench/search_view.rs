@@ -1071,8 +1071,16 @@ impl Workbench {
             .text_size(theme::TEXT_BODY)
             .cursor_pointer()
             .aria_selected(selected)
-            .when(selected, |row| row.bg(colors.selected))
-            .hover(|row| row.bg(colors.hover));
+            .when(selected, |row| {
+                row.bg(colors.selected).text_color(colors.selected_fg)
+            })
+            .when(!selected, |row| row.hover(|row| row.bg(colors.hover)));
+        // Secondary text on the selected row switches to `selected_fg` for contrast.
+        let secondary = if selected {
+            colors.selected_fg
+        } else {
+            colors.muted
+        };
         let row = match self.search.rows[index] {
             SearchRow::File(f) => {
                 let file = &self.search.results[f];
@@ -1119,7 +1127,7 @@ impl Workbench {
                         file.relative.display(),
                         file.count
                     ))
-                    .child(chevron(expanded, colors.muted))
+                    .child(chevron(expanded, secondary))
                     .child(file_icons::icon(file_icons::for_file(&name)))
                     .child(
                         div()
@@ -1136,7 +1144,7 @@ impl Workbench {
                             .overflow_hidden()
                             .text_ellipsis()
                             .text_size(theme::TEXT_CAPTION)
-                            .text_color(colors.muted)
+                            .text_color(secondary)
                             .child(folder),
                     )
                     .child(
@@ -1146,7 +1154,7 @@ impl Workbench {
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .children(buttons),
                     )
-                    .child(super::scm::count_badge(file.count, colors))
+                    .child(super::scm::count_badge(file.count, secondary))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.activate_search_result(index, window, cx);
                     }))

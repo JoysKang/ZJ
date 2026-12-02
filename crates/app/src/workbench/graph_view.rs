@@ -887,6 +887,12 @@ impl Workbench {
             .map_or(0, |d| d.as_millis() as i64);
         let ms = commit.time.saturating_mul(1000);
         let time = crate::time::relative_time(ms, now, crate::time::local_offset(ms));
+        // Author, hash and time switch to `selected_fg` on the selected row for contrast.
+        let secondary = if selected {
+            colors.selected_fg
+        } else {
+            colors.muted
+        };
         h_flex()
             .id(("graph-row", index))
             .w_full()
@@ -953,16 +959,16 @@ impl Workbench {
                     .w(theme::GRAPH_AUTHOR)
                     .flex_shrink_0()
                     .truncate()
-                    .text_color(colors.muted)
+                    .text_color(secondary)
                     .child(commit.author.clone()),
             )
-            .child(div().flex_shrink_0().text_color(colors.muted).child(short))
+            .child(div().flex_shrink_0().text_color(secondary).child(short))
             .child(
                 div()
                     .w(theme::GRAPH_TIME)
                     .flex_shrink_0()
                     .text_right()
-                    .text_color(colors.muted)
+                    .text_color(secondary)
                     .child(time),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.graph_select(index, window, cx)))

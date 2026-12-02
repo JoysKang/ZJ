@@ -71,7 +71,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
-pub(super) fn count_badge(count: usize, colors: theme::Colors) -> impl IntoElement {
+pub(super) fn count_badge(count: usize, color: Hsla) -> impl IntoElement {
     div()
         .h(theme::BADGE_SIZE + theme::ROW_INSET)
         .min_w(theme::BADGE_SIZE + theme::ROW_INSET)
@@ -80,7 +80,7 @@ pub(super) fn count_badge(count: usize, colors: theme::Colors) -> impl IntoEleme
         .flex_shrink_0()
         .items_center()
         .justify_center()
-        .text_color(colors.muted)
+        .text_color(color)
         .text_size(theme::TEXT_SECTION)
         .child(count.to_string())
 }
@@ -1084,7 +1084,7 @@ impl Workbench {
                         )
                     }),
             )
-            .child(count_badge(count, colors))
+            .child(count_badge(count, colors.muted))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let Some(group) = this.groups.get_mut(g) else {
                     return;
@@ -1146,7 +1146,7 @@ impl Workbench {
                         }
                     })),
             )
-            .child(count_badge(ahead, colors))
+            .child(count_badge(ahead, colors.muted))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let Some(group) = this.groups.get_mut(g) else {
                     return;
