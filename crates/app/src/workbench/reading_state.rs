@@ -4,6 +4,7 @@ use crate::session::review_progress::{
     self, ComparisonSource, FilePosition, PinnedComparison, ReadingSession, ReviewCheckpoint,
     ReviewStatus,
 };
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Disableable, Sizable,
     button::{Button, ButtonVariants},
@@ -471,8 +472,9 @@ impl Workbench {
                 Button::new("review-open-current")
                     .small()
                     .ghost()
-                    .label("打开文件审阅")
-                    .accessibility_label("打开当前磁盘文件进行审阅")
+                    .icon(IconName::FileSearch)
+                    .tooltip("打开文件审阅")
+                    .accessibility_label("打开文件审阅")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let root = this.root_for(&path);
                         this.open_file(path.clone(), root, window, cx);
@@ -483,8 +485,9 @@ impl Workbench {
                 Button::new("review-mark")
                     .small()
                     .ghost()
-                    .label("标记已读")
-                    .accessibility_label("标记当前文件已读")
+                    .icon(IconName::Check)
+                    .tooltip("标记已读")
+                    .accessibility_label("标记已读")
                     .disabled(!can_mark)
                     .on_click(
                         cx.listener(|this, _, window, cx| this.mark_document_reviewed(window, cx)),

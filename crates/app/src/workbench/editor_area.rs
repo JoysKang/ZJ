@@ -9,7 +9,7 @@ use gpui_kit::{
     assets::IconName,
     base::TestSupportExt,
     component::{
-        Icon, Sizable,
+        Icon, Selectable, Sizable,
         button::{Button, ButtonVariants},
         h_flex,
         input::Editor,
@@ -630,12 +630,22 @@ impl Workbench {
                             Button::new("pin-diff")
                                 .ghost()
                                 .xsmall()
-                                .label(if self.diff_pinned {
+                                .icon(if self.diff_pinned {
+                                    IconName::PinOff
+                                } else {
+                                    IconName::Pin
+                                })
+                                .tooltip(if self.diff_pinned {
                                     "取消固定"
                                 } else {
-                                    "固定"
+                                    "固定当前比较"
                                 })
-                                .tooltip("固定当前比较，打开其他比较时保留此标签")
+                                .accessibility_label(if self.diff_pinned {
+                                    "取消固定"
+                                } else {
+                                    "固定当前比较"
+                                })
+                                .selected(self.diff_pinned)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if this.diff_pinned {
                                         this.diff_pinned = false;

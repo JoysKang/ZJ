@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     assets::IconName,
     component::{
-        Disableable, Sizable, Theme,
+        Disableable, Selectable, Sizable, Theme,
         button::{Button, ButtonVariants},
         h_flex,
         menu::{DropdownMenu, PopupMenuItem},
@@ -684,46 +684,53 @@ impl Workbench {
                     .on_click(cx.listener(|this, _, window, cx| this.diff_open_find(window, cx))),
             )
             .child(
-                Button::new("diff-whitespace")
-                    .ghost()
-                    .xsmall()
-                    .label(match self.diff.review.whitespace {
-                        Whitespace::Exact => "空白：全部显示",
-                        Whitespace::Trailing => "忽略行尾空白",
-                        Whitespace::All => "忽略全部空白",
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.diff.review.whitespace = match this.diff.review.whitespace {
-                            Whitespace::Exact => Whitespace::Trailing,
-                            Whitespace::Trailing => Whitespace::All,
-                            Whitespace::All => Whitespace::Exact,
-                        };
-                        this.diff.selection = None;
-                        this.diff_review_changed(window, cx);
-                    })),
+                action(
+                    "diff-whitespace",
+                    IconName::Pilcrow,
+                    match self.diff.review.whitespace {
+                        Whitespace::Exact => "空白：全部显示，点击忽略行尾空白",
+                        Whitespace::Trailing => "空白：忽略行尾空白，点击忽略全部空白",
+                        Whitespace::All => "空白：忽略全部空白，点击全部显示",
+                    },
+                )
+                .selected(self.diff.review.whitespace != Whitespace::Exact)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.diff.review.whitespace = match this.diff.review.whitespace {
+                        Whitespace::Exact => Whitespace::Trailing,
+                        Whitespace::Trailing => Whitespace::All,
+                        Whitespace::All => Whitespace::Exact,
+                    };
+                    this.diff.selection = None;
+                    this.diff_review_changed(window, cx);
+                })),
             )
             .child(
-                Button::new("diff-collapse")
-                    .ghost()
-                    .xsmall()
-                    .label(if self.diff.review.collapse {
+                action(
+                    "diff-collapse",
+                    if self.diff.review.collapse {
+                        IconName::ChevronsUpDown
+                    } else {
+                        IconName::ChevronsDownUp
+                    },
+                    if self.diff.review.collapse {
                         "展开未变区域"
                     } else {
                         "折叠未变区域"
-                    })
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.diff.review.collapse {
-                            // Expanding keeps whatever source row was on top; land on the
-                            // first change instead, as when the diff opens.
-                            this.diff.pending_scroll = Some(PendingScroll::FirstChange);
-                            this.diff.review.collapse = false;
-                        } else {
-                            this.diff.pending_scroll = None;
-                            this.diff.review.collapse = true;
-                        }
-                        this.diff.selection = None;
-                        this.diff_review_changed(window, cx);
-                    })),
+                    },
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.diff.review.collapse {
+                        // Expanding keeps whatever source row was on top; land on the
+                        // first change instead, as when the diff opens.
+                        this.diff.pending_scroll = Some(PendingScroll::FirstChange);
+                        this.diff.review.collapse = false;
+                    } else {
+                        this.diff.pending_scroll = None;
+                        this.diff.review.collapse = true;
+                    }
+                    this.diff.selection = None;
+                    this.diff_review_changed(window, cx);
+                })),
             )
             .child(self.render_diff_more(cx))
             .into_any_element()

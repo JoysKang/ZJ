@@ -448,3 +448,46 @@ async fn diff_find_reveals_folded_matches_and_repeated_shortcuts_replace_query(
         assert_eq!(p.diff.selection.unwrap().list, DiffList::Inline)
     });
 }
+
+#[gpui_kit::test]
+async fn diff_filter_toggles_announce_their_state(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (handle, this) = open_window(cx, None, crate::settings::Settings::default());
+    let patch: Arc<str> = crate::save::text_patch("old();\n", "new();\n").into();
+    cx.update_window(handle.into(), |_, window, cx| {
+        this.update(cx, |p, cx| {
+            p.show_diff_tab(
+                DiffTab {
+                    label: "labels.txt".into(),
+                    tooltip: "labels.txt".into(),
+                    path: PathBuf::from("/tmp/labels.txt"),
+                    source: DiffSource::Local(patch, "old → new"),
+                    checkpoint: None,
+                },
+                window,
+                cx,
+            )
+        });
+    })
+    .unwrap();
+    settle(cx, None, |cx| {
+        this.read_with(cx, |p, _| p.diff.doc.is_some() && !p.diff.loading)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let whitespace = window.find("diff-whitespace");
+        assert_eq!(whitespace.label(), Some("空白：全部显示，点击忽略行尾空白"));
+        assert_eq!(window.find("diff-collapse").label(), Some("展开未变区域"));
+        window.click("diff-whitespace", cx);
+        window.render_frame(cx);
+        let whitespace = window.find("diff-whitespace");
+        assert_eq!(
+            whitespace.label(),
+            Some("空白：忽略行尾空白，点击忽略全部空白")
+        );
+        window.click("diff-collapse", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("diff-collapse").label(), Some("折叠未变区域"));
+    })
+    .unwrap();
+}
