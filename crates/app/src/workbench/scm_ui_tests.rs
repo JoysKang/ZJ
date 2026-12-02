@@ -787,6 +787,117 @@ async fn repositories_keep_name_order_after_changes_and_commits(cx: &mut TestApp
     let _ = std::fs::remove_dir_all(base);
 }
 
+/// Progressive disclosure: only the current repository shows its commit box and button.
+/// Switching repositories keeps every repository's draft, and a background refresh does not
+/// take focus or the draft away from the box being typed in.
+#[gpui_kit::test]
+async fn only_the_current_repository_shows_its_commit_box(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo = fixture("current-repo", 0);
+    let base = repo.parent().unwrap().to_path_buf();
+    let other = base.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "main"]);
+    let (window, this) = open(cx, base.clone());
+    this.update(cx, |p, cx| {
+        p.sidebar = Sidebar::SourceControl;
+        p.sidebar_visible = true;
+        cx.notify();
+    });
+    let (current, second) = this.read_with(cx, |p, _| {
+        assert_eq!(p.groups.len(), 2);
+        let current = p.scm_current_group().expect("a current repository");
+        // Until the user picks one, the commit box sits on the first listed repository, not
+        // on whichever one discovery happened to report first.
+        assert_eq!(p.scm_repo, None);
+        let first_listed = p.rows.iter().find_map(|row| match row {
+            Row::Group(g) => Some(*g),
+            _ => None,
+        });
+        assert_eq!(Some(current), first_listed);
+        let second = (0..p.groups.len()).find(|g| *g != current).unwrap();
+        (current, second)
+    });
+    let rendered = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            (
+                window.try_find(("scm-commit-box", current)).is_some(),
+                window.try_find(("scm-repo-commit", current)).is_some(),
+                window.try_find(("scm-commit-box", second)).is_some(),
+                window.try_find(("scm-repo-commit", second)).is_some(),
+            )
+        })
+        .unwrap()
+    };
+    assert_eq!(rendered(cx), (true, true, false, false));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        this.update(cx, |p, cx| {
+            p.groups[current].commit_input.update(cx, |input, cx| {
+                input.set_value("draft message", window, cx);
+            });
+        });
+    })
+    .unwrap();
+
+    let switch = |cx: &mut TestAppContext, g: usize| {
+        this.update(cx, |p, cx| {
+            p.scm_repo = Some(p.groups[g].repo.id.clone());
+            p.rebuild_rows();
+            cx.notify();
+        });
+    };
+    switch(cx, second);
+    assert_eq!(rendered(cx), (false, false, true, true));
+    this.read_with(cx, |p, cx| {
+        assert_eq!(
+            p.groups[current].commit_input.read(cx).value().as_ref(),
+            "draft message",
+            "switching away must not clear the draft"
+        );
+    });
+
+    switch(cx, current);
+    assert_eq!(rendered(cx), (true, true, false, false));
+    cx.update_window(window.into(), |_, window, cx| {
+        this.update(cx, |p, cx| {
+            p.groups[current]
+                .commit_input
+                .focus_handle(cx)
+                .focus(window, cx);
+        });
+        window.render_frame(cx);
+        this.update(cx, |p, cx| {
+            assert!(
+                p.groups[current]
+                    .commit_input
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+            // A background status refresh rebuilds the rows before the next frame.
+            p.rebuild_rows();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        this.read_with(cx, |p, cx| {
+            assert!(
+                p.groups[current]
+                    .commit_input
+                    .focus_handle(cx)
+                    .is_focused(window),
+                "a background refresh must not take focus from the commit box"
+            );
+            assert_eq!(
+                p.groups[current].commit_input.read(cx).value().as_ref(),
+                "draft message"
+            );
+        });
+    })
+    .unwrap();
+    let _ = std::fs::remove_dir_all(base);
+}
+
 #[gpui_kit::test]
 async fn a_clean_repository_with_unpushed_commits_lists_them(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

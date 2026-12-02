@@ -1,8 +1,8 @@
 //! Source Control view, VS Code's multi-repository layout: every repository is a section with
-//! its branch and actions in the header, its own message box, then its
-//! "暂存的更改" / "更改" groups, then "未推送的提交". Repositories are sorted by name;
-//! clean ones can be hidden. Expanded repositories keep their commit controls even when clean.
-//! File row actions appear on hover; the status letter stays at the right edge.
+//! its branch and actions in the header and its changes; the current repository also shows the
+//! message box, then its "暂存的更改" / "更改" groups, then "未推送的提交". Repositories are sorted
+//! by name; clean ones can be hidden. Expanded repositories keep their commit controls even when
+//! clean. File row actions appear on hover; the status letter stays at the right edge.
 
 use super::SINGLE_LINE;
 use super::quick_open::StashAction;
@@ -134,6 +134,36 @@ impl Workbench {
         self.groups.iter().position(|group| &group.repo.id == repo)
     }
 
+    /// The repository whose commit controls are shown: the one the user last selected, or the
+    /// first listed one before there is one. Other repositories keep their header and changes
+    /// but hide the message box, so a workspace with many repositories is not a stack of
+    /// textareas. Drafts stay in each group's `commit_input` while it is not current.
+    pub(super) fn scm_current_group(&self) -> Option<usize> {
+        let selected = self
+            .scm_repo
+            .as_ref()
+            .and_then(|id| self.groups.iter().position(|group| &group.repo.id == id));
+        // A filter or "hide clean" can remove the selected repository from the list; the first
+        // repository still shown then carries the commit controls instead of hiding them all.
+        if let Some(g) = selected
+            && self
+                .rows
+                .iter()
+                .any(|row| matches!(row, Row::Group(listed) if *listed == g))
+        {
+            return Some(g);
+        }
+        // `fill_rows` always starts a listed repository's rows with its header.
+        self.rows.iter().find_map(|row| match row {
+            Row::Group(g) => Some(*g),
+            _ => None,
+        })
+    }
+
+    fn scm_is_current(&self, g: usize) -> bool {
+        self.scm_current_group() == Some(g)
+    }
+
     fn scm_push(&self, g: usize) -> Option<WriteRequest> {
         let group = &self.groups[g];
         group
@@ -204,6 +234,12 @@ impl Workbench {
                 .disabled(!commit_idle || !enabled)
                 .on_click(on_repo(&view, &repo, move |this, g, window, cx| {
                     let id = this.groups[g].repo.id.clone();
+                    // The message box only exists on the current repository; reveal this one
+                    // before committing, so an empty message can expand and focus its input.
+                    if this.scm_repo.as_ref() != Some(&id) {
+                        this.scm_repo = Some(id.clone());
+                        this.rebuild_rows();
+                    }
                     this.scm_commit(id, mode, window, cx);
                 }))
         };
@@ -681,6 +717,7 @@ impl Workbench {
         } else {
             colors.commit_fg
         };
+        let current = self.scm_is_current(g);
         let actions = h_flex()
             .flex_shrink_0()
             .h(theme::ROW_HEIGHT)
@@ -698,40 +735,42 @@ impl Workbench {
                     }),
                 ),
             )
-            .child(
-                Button::new(("scm-repo-commit", g))
-                    .xsmall()
-                    .w(theme::ROW_HEIGHT)
-                    .h(theme::ROW_HEIGHT)
-                    .p_0()
-                    .rounded(theme::RADIUS)
-                    .custom(
-                        ButtonCustomVariant::new(cx)
-                            .color(commit_bg)
-                            .foreground(commit_fg)
-                            .hover(colors.commit_hover)
-                            .active(colors.commit_hover),
-                    )
-                    .bg(commit_bg)
-                    .border_1()
-                    .border_color(colors.card_border)
-                    .text_color(commit_fg)
-                    .child(
-                        Icon::new(IconName::Check)
-                            .size(theme::ICON_SIZE)
-                            .text_color(commit_fg),
-                    )
-                    .tooltip(commit_unavailable.unwrap_or("提交（⌘Enter）"))
-                    .accessibility_label("提交（⌘Enter）")
-                    .disabled(commit_disabled)
-                    .on_click(cx.listener({
-                        let id = id.clone();
-                        move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.scm_commit(id.clone(), CommitMode::Commit, window, cx)
-                        }
-                    })),
-            )
+            .when(current, |actions| {
+                actions.child(
+                    Button::new(("scm-repo-commit", g))
+                        .xsmall()
+                        .w(theme::ROW_HEIGHT)
+                        .h(theme::ROW_HEIGHT)
+                        .p_0()
+                        .rounded(theme::RADIUS)
+                        .custom(
+                            ButtonCustomVariant::new(cx)
+                                .color(commit_bg)
+                                .foreground(commit_fg)
+                                .hover(colors.commit_hover)
+                                .active(colors.commit_hover),
+                        )
+                        .bg(commit_bg)
+                        .border_1()
+                        .border_color(colors.card_border)
+                        .text_color(commit_fg)
+                        .child(
+                            Icon::new(IconName::Check)
+                                .size(theme::ICON_SIZE)
+                                .text_color(commit_fg),
+                        )
+                        .tooltip(commit_unavailable.unwrap_or("提交（⌘Enter）"))
+                        .accessibility_label("提交（⌘Enter）")
+                        .disabled(commit_disabled)
+                        .on_click(cx.listener({
+                            let id = id.clone();
+                            move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.scm_commit(id.clone(), CommitMode::Commit, window, cx)
+                            }
+                        })),
+                )
+            })
             .child({
                 let menu_repo = id.clone();
                 action(("scm-repo-more", g), IconName::Ellipsis, "更多操作", cx).dropdown_menu(
@@ -907,13 +946,28 @@ impl Workbench {
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let previous = this.scm_current_group();
                 let Some(group) = this.groups.get_mut(g) else {
                     return;
                 };
                 group.expanded = !group.expanded;
+                let expanded = group.expanded;
                 this.scm_repo = Some(group.repo.id.clone());
                 this.rebuild_rows();
+                // The previous message box just went away. If it had the keyboard, keep typing
+                // in the box now shown, or hand the keys back to the list when it is collapsed.
+                let focused = previous
+                    .and_then(|previous| this.groups.get(previous))
+                    .is_some_and(|group| group.commit_input.focus_handle(cx).is_focused(window));
+                if focused && previous != Some(g) {
+                    if expanded {
+                        let input = this.groups[g].commit_input.clone();
+                        input.focus_handle(cx).focus(window, cx);
+                    } else {
+                        this.scm_focus.focus(window, cx);
+                    }
+                }
                 cx.notify();
             }))
             .into_any_element()
@@ -940,8 +994,12 @@ impl Workbench {
         }
     }
 
-    /// The repository's message box, under the repository header.
+    /// The repository's message box, under the repository header. Only the current repository
+    /// shows it; the others keep their draft in `commit_input` and get it back when selected.
     fn scm_commit_row(&self, g: usize, cx: &mut Context<Self>) -> AnyElement {
+        if !self.scm_is_current(g) {
+            return div().into_any_element();
+        }
         let colors = theme::colors(cx);
         let group = &self.groups[g];
         let id = group.repo.id.clone();
@@ -954,6 +1012,8 @@ impl Workbench {
             .replace(SINGLE_LINE, "⏎");
         let pending = group.write_pending;
         v_flex()
+            .id(("scm-commit-box", g))
+            .test_support()
             .w_full()
             .pl(theme::ROW_INSET + theme::ICON_SIZE + theme::ROW_INSET)
             .pr_1()
@@ -1638,8 +1698,17 @@ impl Workbench {
 
     /// A click: remember the row without taking the focus away from where the click puts it.
     /// The target comes from what was painted, not from a row index a rebuild may have moved.
+    /// Selecting a file also makes its repository current, revealing its commit box.
     fn scm_select_target(&mut self, target: ScmSelection, cx: &mut Context<Self>) {
+        let repo_changed = self.scm_repo.as_ref() != Some(&target.repo);
+        if repo_changed {
+            self.scm_repo = Some(target.repo.clone());
+        }
         self.scm_selected = Some(target);
+        if repo_changed {
+            // The commit box moved; remeasure the rows it changed height in.
+            self.rebuild_rows();
+        }
         cx.notify();
     }
 
