@@ -168,8 +168,10 @@ impl Workbench {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .rounded_full()
+                        .bg(colors.keycap)
                         .text_color(colors.muted)
-                        .text_size(theme::TEXT_SECTION)
+                        .text_size(theme::TEXT_BADGE)
                         .child(text),
                 )
             })
