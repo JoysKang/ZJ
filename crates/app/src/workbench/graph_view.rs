@@ -253,11 +253,13 @@ pub(super) struct GitGraph {
     pub repo: workspace_editor_core::Repository,
     scope: GraphScope,
     search: workspace_editor_git::CommitSearch,
-    /// Whether the filter inputs show under the header. Collapsed by default; the header's
-    /// 筛选 button reveals them, and its count keeps applied filters visible while folded.
+    /// Whether the filter field shows under the header. Collapsed by default; the header's
+    /// 筛选 button reveals it, and its count keeps applied filters visible while folded.
     filters_open: bool,
-    search_inputs: Vec<Entity<InputState>>,
-    search_subscriptions: Vec<Subscription>,
+    /// The one query field: `author:`/`since:`/`until:`/`hash:`/`path:` tokens plus free
+    /// message text.
+    search_input: Option<Entity<InputState>>,
+    search_subscription: Option<Subscription>,
     /// The branch filter's choices, loaded with the first page.
     branches: Vec<Branch>,
     commits: Vec<GraphCommit>,
@@ -298,8 +300,8 @@ impl GitGraph {
             scope: GraphScope::All,
             search: Default::default(),
             filters_open: false,
-            search_inputs: Vec::new(),
-            search_subscriptions: Vec::new(),
+            search_input: None,
+            search_subscription: None,
             branches: Vec::new(),
             commits: Vec::new(),
             rows: Vec::new(),
@@ -345,7 +347,7 @@ impl GitGraph {
     }
 
     /// How many commit filters are in effect. The header's 筛选 button shows this while the
-    /// inputs are folded, so applied narrowing never disappears.
+    /// field is folded, so applied narrowing never disappears.
     fn active_filter_count(&self) -> usize {
         let search = &self.search;
         [
@@ -382,26 +384,25 @@ impl Workbench {
             graph.details_cancel.store(true, Ordering::Relaxed);
         }
         let mut graph = GitGraph::new(repo);
-        for placeholder in [
-            "提交信息",
-            "作者或邮箱",
-            "开始日期 YYYY-MM-DD（UTC）",
-            "结束日期 YYYY-MM-DD（UTC）",
-            "提交哈希",
-            "仓库相对路径",
-        ] {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-            graph.search_subscriptions.push(cx.subscribe_in(
-                &input,
-                window,
-                |this: &mut Self, _, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) {
-                        this.graph_apply_search(window, cx);
-                    }
-                },
-            ));
-            graph.search_inputs.push(input);
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("搜索提交信息，或用 author: since: until: hash: path: 筛选")
+        });
+        // A filter set elsewhere (a path, for one) shows up in the field when the tab opens.
+        let query = search_query(&graph.search);
+        if !query.is_empty() {
+            input.update(cx, |input, cx| input.set_value(query, window, cx));
         }
+        graph.search_subscription = Some(cx.subscribe_in(
+            &input,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.graph_apply_search(window, cx);
+                }
+            },
+        ));
+        graph.search_input = Some(input);
         self.graph = Some(graph);
         self.select_pane(Pane::Graph, window, cx);
         self.graph_load(true, window, cx);
@@ -706,51 +707,35 @@ impl Workbench {
 
     fn graph_apply_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(graph) = &mut self.graph else { return };
-        if graph.search_inputs.len() != 6 {
+        let Some(input) = &graph.search_input else {
             return;
-        }
-        let values: Vec<_> = graph
-            .search_inputs
-            .iter()
-            .map(|input| input.read(cx).value().to_string())
-            .collect();
-        graph.search = workspace_editor_git::CommitSearch {
-            message: values[0].clone(),
-            author: values[1].clone(),
-            since: values[2].clone(),
-            until: values[3].clone(),
-            hash: values[4].trim().into(),
-            path: (!values[5].is_empty()).then(|| values[5].clone().into()),
         };
+        graph.search = parse_graph_query(&input.read(cx).value());
         self.graph_load(true, window, cx);
     }
 
     fn graph_search_bar(&self, graph: &GitGraph, cx: &mut Context<Self>) -> AnyElement {
+        let Some(input) = &graph.search_input else {
+            return div().into_any_element();
+        };
         h_flex()
             .w_full()
             .flex_shrink_0()
-            .flex_wrap()
             .gap_2()
             .p_2()
-            .children(
-                graph
-                    .search_inputs
-                    .iter()
-                    .enumerate()
-                    .map(|(index, input)| {
-                        div()
-                            .id(("graph-search-input", index))
-                            .flex_1()
-                            .min_w(theme::DIFF_CONTEXT_MIN_WIDTH)
-                            .child(Input::new(input).small())
-                            .map(|input| {
-                                #[cfg(test)]
-                                let input = {
-                                    use gpui_kit::test::TestSupportExt;
-                                    input.test_support()
-                                };
-                                input
-                            })
+            .child(
+                div()
+                    .id("graph-search-input")
+                    .flex_1()
+                    .min_w(theme::DIFF_CONTEXT_MIN_WIDTH)
+                    .child(Input::new(input).small())
+                    .map(|input| {
+                        #[cfg(test)]
+                        let input = {
+                            use gpui_kit::test::TestSupportExt;
+                            input.test_support()
+                        };
+                        input
                     }),
             )
             .child(
@@ -768,10 +753,12 @@ impl Workbench {
                     .ghost()
                     .label("清除筛选")
                     .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(graph) = &this.graph {
-                            for input in &graph.search_inputs {
-                                input.update(cx, |input, cx| input.set_value("", window, cx));
-                            }
+                        if let Some(input) = this
+                            .graph
+                            .as_ref()
+                            .and_then(|graph| graph.search_input.as_ref())
+                        {
+                            input.update(cx, |input, cx| input.set_value("", window, cx));
                         }
                         this.graph_apply_search(window, cx);
                     })),
@@ -1759,7 +1746,100 @@ impl Workbench {
     }
 }
 
-/// The 筛选 button's text; the count keeps applied filters visible while the inputs are folded.
+/// The filter keys the one query field understands; any other `word:` stays message text.
+const QUERY_KEYS: [&str; 5] = ["author", "since", "until", "hash", "path"];
+
+/// Splits a filter query on whitespace. Double quotes group spaces into one token and are
+/// removed, so `author:"quoted name"` is a single token; an unterminated quote runs to the end.
+fn query_tokens(query: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut token = String::new();
+    let mut quoted = false;
+    for c in query.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => {
+                if !token.is_empty() {
+                    tokens.push(std::mem::take(&mut token));
+                }
+            }
+            c => token.push(c),
+        }
+    }
+    if !token.is_empty() {
+        tokens.push(token);
+    }
+    tokens
+}
+
+/// Parses the filter field into the commit search Git runs. `author:`, `since:`, `until:`,
+/// `hash:` and `path:` take the rest of their token (quotes keep spaces); every other token,
+/// including unknown `key:` words, is message text, and the message is the free tokens joined
+/// by spaces. A repeated key keeps its last value; a key with no value is ignored. Dates pass
+/// through unvalidated so the Git request reports a bad one with its existing message.
+fn parse_graph_query(query: &str) -> workspace_editor_git::CommitSearch {
+    let mut search = workspace_editor_git::CommitSearch::default();
+    let mut message = Vec::new();
+    for token in query_tokens(query) {
+        let Some(key) = QUERY_KEYS.iter().find(|key| {
+            token
+                .get(..key.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(key))
+                && token.as_bytes().get(key.len()) == Some(&b':')
+        }) else {
+            message.push(token);
+            continue;
+        };
+        let Some(value) = token.get(key.len() + 1..).filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        match *key {
+            "author" => search.author = value.to_string(),
+            "since" => search.since = value.to_string(),
+            "until" => search.until = value.to_string(),
+            "hash" => search.hash = value.to_string(),
+            "path" => search.path = Some(value.into()),
+            _ => unreachable!(),
+        }
+    }
+    search.message = message.join(" ");
+    search
+}
+
+/// A field value written back into the query; whitespace-bearing values are quoted so the
+/// parser reads them as one token.
+fn query_value(value: &str) -> String {
+    if value.chars().any(char::is_whitespace) {
+        format!("\"{value}\"")
+    } else {
+        value.to_string()
+    }
+}
+
+/// Rebuilds the query text from applied fields. Opening the tab uses it, so a filter set
+/// elsewhere (such as `path`) appears in the field instead of being invisible.
+fn search_query(search: &workspace_editor_git::CommitSearch) -> String {
+    let mut parts = Vec::new();
+    if !search.message.trim().is_empty() {
+        parts.push(search.message.trim().to_string());
+    }
+    for (key, value) in [
+        ("author", &search.author),
+        ("since", &search.since),
+        ("until", &search.until),
+        ("hash", &search.hash),
+    ] {
+        if !value.trim().is_empty() {
+            parts.push(format!("{key}:{}", query_value(value.trim())));
+        }
+    }
+    if let Some(path) = &search.path {
+        parts.push(format!("path:{}", query_value(&path.display().to_string())));
+    }
+    parts.join(" ")
+}
+
+/// The 筛选 button's text; the count keeps applied filters visible while the field is folded.
 fn filter_label(active: usize) -> String {
     if active == 0 {
         "筛选".to_string()
@@ -1963,6 +2043,62 @@ mod tests {
         graph.search.hash = "abc".into();
         graph.search.path = Some("a.txt".into());
         assert_eq!(graph.active_filter_count(), 5);
+    }
+
+    #[test]
+    fn query_parses_keys_free_text_quotes_and_unknown_words() {
+        assert_eq!(
+            parse_graph_query(""),
+            workspace_editor_git::CommitSearch::default()
+        );
+        // Free text, Chinese included, is the message filter.
+        assert_eq!(parse_graph_query("修复 登录").message, "修复 登录");
+        // Keys and their values; the rest is message text.
+        let search = parse_graph_query("author:Fixture since:2024-01-01 until:2024-02-03 fix");
+        assert_eq!(search.author, "Fixture");
+        assert_eq!(search.since, "2024-01-01");
+        assert_eq!(search.until, "2024-02-03");
+        assert_eq!(search.message, "fix");
+        assert_eq!(search.hash, "");
+        assert_eq!(search.path, None);
+        // Quotes keep spaces inside one value; a quoted free phrase stays one message token.
+        let search =
+            parse_graph_query("author:\"fixture author\" \"阅读 模式\" path:\"src/a b.rs\"");
+        assert_eq!(search.author, "fixture author");
+        assert_eq!(search.message, "阅读 模式");
+        assert_eq!(
+            search.path.as_deref(),
+            Some(std::path::Path::new("src/a b.rs"))
+        );
+        // Unknown `key:` words are message text, as is a key without a value.
+        assert_eq!(
+            parse_graph_query("tag:v1 title:x author: fix").message,
+            "tag:v1 title:x fix"
+        );
+        // Keys are case-insensitive; repeated keys keep the last value.
+        let search = parse_graph_query("Author:a AUTHOR:b hash:abc123");
+        assert_eq!(search.author, "b");
+        assert_eq!(search.hash, "abc123");
+        // Dates pass through: the Git request still reports an invalid one.
+        assert_eq!(parse_graph_query("since:2024-02-30").since, "2024-02-30");
+    }
+
+    #[test]
+    fn query_text_round_trips_applied_filters() {
+        let search = workspace_editor_git::CommitSearch {
+            message: "fix bug".into(),
+            author: "fixture author".into(),
+            since: "2024-01-01".into(),
+            hash: "abc".into(),
+            path: Some("src/a b.rs".into()),
+            ..Default::default()
+        };
+        let query = search_query(&search);
+        assert_eq!(
+            query,
+            "fix bug author:\"fixture author\" since:2024-01-01 hash:abc path:\"src/a b.rs\""
+        );
+        assert_eq!(parse_graph_query(&query), search);
     }
 
     #[test]

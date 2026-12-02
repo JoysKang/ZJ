@@ -92,26 +92,24 @@ async fn graph_search_runs_repository_filters_and_rejects_invalid_dates(cx: &mut
                 .is_some_and(|g| !g.loading && g.commits.len() == 4)
         })
     });
-    // The filter inputs are folded by default; the header's 筛选 button reveals them.
+    // The filter field is folded by default; the header's 筛选 button reveals it.
     cx.update_window(handle.into(), |_, window, cx| {
         window.click("graph-filters", cx);
     })
     .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
         this.update(cx, |p, cx| {
-            let inputs = p.graph.as_ref().unwrap().search_inputs.clone();
-            for (index, value) in [
-                (1, "Fixture"),
-                (2, "2024-01-01"),
-                (3, "2024-01-01"),
-                (5, "a.txt"),
-            ] {
-                inputs[index].update(cx, |input, cx| input.set_value(value, window, cx));
-            }
-            inputs[0].update(cx, |input, cx| input.focus(window, cx));
+            let input = p.graph.as_ref().unwrap().search_input.clone().unwrap();
+            input.update(cx, |input, cx| {
+                input.set_value(
+                    "author:Fixture since:2024-01-01 until:2024-01-01 path:a.txt one",
+                    window,
+                    cx,
+                )
+            });
+            input.update(cx, |input, cx| input.focus(window, cx));
         });
         window.render_frame(cx);
-        window.input("one", cx);
         window.click("graph-search", cx);
     })
     .unwrap();
@@ -127,9 +125,15 @@ async fn graph_search_runs_repository_filters_and_rejects_invalid_dates(cx: &mut
     });
     cx.update_window(handle.into(), |_, window, cx| {
         this.update(cx, |p, cx| {
-            p.graph.as_ref().unwrap().search_inputs[2]
+            p.graph
+                .as_ref()
+                .unwrap()
+                .search_input
                 .clone()
-                .update(cx, |input, cx| input.set_value("2024-02-30", window, cx));
+                .unwrap()
+                .update(cx, |input, cx| {
+                    input.set_value("since:2024-02-30", window, cx)
+                });
         });
         window.render_frame(cx);
         window.click("graph-search", cx);
@@ -156,6 +160,62 @@ async fn graph_search_runs_repository_filters_and_rejects_invalid_dates(cx: &mut
         })
     });
     std::fs::remove_dir_all(repo.parent().unwrap()).unwrap();
+}
+
+#[gpui_kit::test]
+async fn graph_query_enter_applies_author_since_and_message(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo = fixture("query-enter");
+    let (window, this) = open(cx, repo.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        this.update(cx, |p, cx| p.open_git_graph(0, window, cx));
+    })
+    .unwrap();
+    settle(cx, None, |cx| {
+        this.read_with(cx, |p, _| {
+            p.graph
+                .as_ref()
+                .is_some_and(|g| !g.loading && g.commits.len() == 4)
+        })
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("graph-filters", cx);
+        window.render_frame(cx);
+        this.update(cx, |p, cx| {
+            p.graph
+                .as_ref()
+                .unwrap()
+                .search_input
+                .clone()
+                .unwrap()
+                .update(cx, |input, cx| input.focus(window, cx));
+        });
+        window.render_frame(cx);
+        // Typed into the one field; Enter applies instead of a separate button.
+        window.input("author:x since:2026-01-01 fix", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle(cx, None, |cx| {
+        this.read_with(cx, |p, _| p.graph.as_ref().is_some_and(|g| !g.loading))
+    });
+    this.read_with(cx, |p, _| {
+        let graph = p.graph.as_ref().unwrap();
+        assert_eq!(graph.search.author, "x");
+        assert_eq!(graph.search.since, "2026-01-01");
+        assert_eq!(graph.search.message, "fix");
+        assert_eq!(graph.search.until, "");
+        assert_eq!(graph.search.hash, "");
+        assert_eq!(graph.search.path, None);
+        assert_eq!(graph.active_filter_count(), 3);
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("graph-filters").label(), Some("筛选 · 3"));
+    })
+    .unwrap();
+    let _ = std::fs::remove_dir_all(repo.parent().unwrap());
 }
 
 #[gpui_kit::test]
@@ -682,19 +742,19 @@ async fn graph_filters_collapse_by_default_and_toggle_from_the_header(cx: &mut T
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         // The advanced filters are folded; only the header's 筛选 button shows.
-        assert!(window.try_find(("graph-search-input", 0usize)).is_none());
+        assert!(window.try_find("graph-search-input").is_none());
         assert!(window.try_find("graph-filters").is_some());
         assert_eq!(window.find("graph-filters").label(), Some("筛选"));
         assert!(!this.read(cx).graph.as_ref().unwrap().filters_open);
 
         window.click("graph-filters", cx);
         window.render_frame(cx);
-        assert!(window.try_find(("graph-search-input", 0usize)).is_some());
+        assert!(window.try_find("graph-search-input").is_some());
         assert!(this.read(cx).graph.as_ref().unwrap().filters_open);
 
         window.click("graph-filters", cx);
         window.render_frame(cx);
-        assert!(window.try_find(("graph-search-input", 0usize)).is_none());
+        assert!(window.try_find("graph-search-input").is_none());
         assert!(!this.read(cx).graph.as_ref().unwrap().filters_open);
     })
     .unwrap();
@@ -722,9 +782,15 @@ async fn graph_filter_count_stays_visible_when_the_filters_are_folded(cx: &mut T
         window.click("graph-filters", cx);
         window.render_frame(cx);
         this.update(cx, |p, cx| {
-            let inputs = p.graph.as_ref().unwrap().search_inputs.clone();
-            inputs[1].update(cx, |input, cx| input.set_value("Fixture", window, cx));
-            inputs[5].update(cx, |input, cx| input.set_value("a.txt", window, cx));
+            p.graph
+                .as_ref()
+                .unwrap()
+                .search_input
+                .clone()
+                .unwrap()
+                .update(cx, |input, cx| {
+                    input.set_value("author:Fixture path:a.txt", window, cx)
+                });
         });
         window.render_frame(cx);
         window.click("graph-search", cx);
@@ -758,7 +824,7 @@ async fn graph_filter_count_stays_visible_when_the_filters_are_folded(cx: &mut T
     });
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find(("graph-search-input", 0usize)).is_none());
+        assert!(window.try_find("graph-search-input").is_none());
         assert_eq!(window.find("graph-filters").label(), Some("筛选 · 2"));
         // Clearing is one click away once the filters are open again.
         window.click("graph-filters", cx);
