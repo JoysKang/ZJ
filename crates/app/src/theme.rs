@@ -391,8 +391,11 @@ pub const DARK: Palette = Palette {
 
 /// VS Code Nord Light surfaces and code foreground. UI foreground, buttons and Git
 /// decorations retain their readable colors instead of the source theme's low-contrast tones.
+/// The editor is raised above the workbench surfaces (Nord snow storm rather than the panel
+/// grays) so the code area reads as a separate layer; `card` stays a step darker than the
+/// editor so floating widgets and their input fills remain distinct from the code behind them.
 pub const LIGHT: Palette = Palette {
-    editor: 0xeceff4,
+    editor: 0xfafbfc,
     panel: 0xe5e9f0,
     title: 0xe5e9f0,
     tabs: 0xe5e9f0,
@@ -402,7 +405,7 @@ pub const LIGHT: Palette = Palette {
     graph_hover: 0xd8e0ea,
     selected: 0xd3d9e3,
     selected_fg: 0x242629,
-    active_line: 0xf6f8fa,
+    active_line: 0xf1f3f6,
     selection: 0xcadbf0,
     caret: 0xa8434d,
     foreground: 0x242629,
@@ -433,8 +436,9 @@ pub const LIGHT: Palette = Palette {
     diff_line_alpha: 0.26,
     diff_text_alpha: 0.5,
     incoming: 0x315fb1,
-    // A Nord snow-storm tint separates user messages from the panel.
-    card: 0xfafbfc,
+    // A Nord snow-storm tint that separates floating widgets and their inputs from the
+    // raised editor surface, and cards from the panel.
+    card: 0xf2f5f8,
     card_border: 0xe1e4e8,
     strong_border: 0xbfc2c4,
     // Nord with the aurora colors darkened (as for the git decorations) so text in them stays
@@ -1048,6 +1052,27 @@ mod tests {
             assert_ne!(p.hover, p.panel);
             assert_ne!(p.selected, p.panel);
         }
+    }
+
+    /// The light workbench used to paint editor, title bar, tab strip and sidebar in the same
+    /// gray. Keep the editor above the panel (and the current line, hover and cards visibly
+    /// distinct from the code surface) even though the exact colors stay a design choice.
+    #[test]
+    fn light_surfaces_stay_layered() {
+        let editor_panel = contrast(LIGHT.editor, LIGHT.panel);
+        assert!(
+            editor_panel >= 1.15,
+            "LIGHT editor/panel: {editor_panel:.3}"
+        );
+        let active_line = contrast(LIGHT.active_line, LIGHT.editor);
+        assert!(
+            active_line >= 1.04,
+            "LIGHT active line/editor: {active_line:.3}"
+        );
+        let card = contrast(LIGHT.card, LIGHT.editor);
+        assert!(card >= 1.04, "LIGHT card/editor: {card:.3}");
+        let hover = contrast(LIGHT.hover, LIGHT.editor);
+        assert!(hover >= 1.04, "LIGHT hover/editor: {hover:.3}");
     }
 
     #[test]
