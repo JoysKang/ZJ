@@ -702,7 +702,7 @@ impl Workbench {
                     .py(theme::SCM_LINE_PAD)
                     .text_size(theme::TEXT_BODY)
                     .line_height(theme::SCM_DETAIL_LINE)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::MEDIUM)
                     .child(title_text),
             );
         let pending = group.write_pending;
@@ -1104,6 +1104,9 @@ impl Workbench {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
+                    .text_size(theme::TEXT_SECTION)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colors.muted)
                     .child(match side {
                         DiffSide::Staged => "暂存的更改",
                         DiffSide::Worktree => "更改",
@@ -1189,6 +1192,9 @@ impl Workbench {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
+                    .text_size(theme::TEXT_SECTION)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colors.muted)
                     .child("未推送的提交"),
             )
             .child(

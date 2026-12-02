@@ -491,7 +491,8 @@ impl Workbench {
                 div()
                     .flex_shrink_0()
                     .text_size(theme::TEXT_SECTION)
-                    .text_color(colors.foreground)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(colors.muted)
                     .child("终端"),
             )
             .children(chips)

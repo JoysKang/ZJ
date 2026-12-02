@@ -247,6 +247,7 @@ impl Workbench {
                         .pr_2()
                         .gap_2()
                         .text_size(theme::TEXT_SECTION)
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(colors.muted)
                         .child(div().flex_shrink_0().child("仓库"))
                         .child(self.scm_filter_field(cx))
@@ -315,15 +316,10 @@ impl Workbench {
             .gap_1()
             .cursor_pointer()
             .text_size(theme::TEXT_SECTION)
-            .font_weight(FontWeight::BOLD)
-            .child(chevron(expanded, colors.foreground))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(name.to_uppercase()),
-            )
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(colors.muted)
+            .child(chevron(expanded, colors.muted))
+            .child(div().flex_1().min_w_0().overflow_hidden().child(name))
             .child(
                 h_flex()
                     .gap_1()

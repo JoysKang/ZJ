@@ -129,6 +129,7 @@ impl Workbench {
                 .pt_3()
                 .pb_1()
                 .text_size(theme::TEXT_SECTION)
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(colors.muted)
                 .child(title)
         };

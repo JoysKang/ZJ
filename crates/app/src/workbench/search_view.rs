@@ -737,7 +737,8 @@ impl Workbench {
         let label = |text: &'static str| {
             div()
                 .pt_1()
-                .text_size(theme::TEXT_CAPTION)
+                .text_size(theme::TEXT_SECTION)
+                .font_weight(FontWeight::MEDIUM)
                 .text_color(colors.muted)
                 .child(text)
         };
