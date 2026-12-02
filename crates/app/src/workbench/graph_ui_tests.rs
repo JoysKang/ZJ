@@ -92,6 +92,11 @@ async fn graph_search_runs_repository_filters_and_rejects_invalid_dates(cx: &mut
                 .is_some_and(|g| !g.loading && g.commits.len() == 4)
         })
     });
+    // The filter inputs are folded by default; the header's 筛选 button reveals them.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click("graph-filters", cx);
+    })
+    .unwrap();
     cx.update_window(handle.into(), |_, window, cx| {
         this.update(cx, |p, cx| {
             let inputs = p.graph.as_ref().unwrap().search_inputs.clone();
@@ -654,6 +659,123 @@ async fn a_commit_made_elsewhere_reloads_the_open_graph(cx: &mut TestAppContext)
     .unwrap();
     settle(cx, None, |cx| {
         top(cx).as_deref() == Some("from the terminal")
+    });
+    let _ = std::fs::remove_dir_all(repo.parent().unwrap());
+}
+
+#[gpui_kit::test]
+async fn graph_filters_collapse_by_default_and_toggle_from_the_header(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo = fixture("filters-toggle");
+    let (window, this) = open(cx, repo.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        this.update(cx, |p, cx| p.open_git_graph(0, window, cx));
+    })
+    .unwrap();
+    settle(cx, None, |cx| {
+        this.read_with(cx, |p, _| {
+            p.graph
+                .as_ref()
+                .is_some_and(|g| !g.loading && g.commits.len() == 4)
+        })
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // The advanced filters are folded; only the header's 筛选 button shows.
+        assert!(window.try_find(("graph-search-input", 0usize)).is_none());
+        assert!(window.try_find("graph-filters").is_some());
+        assert_eq!(window.find("graph-filters").label(), Some("筛选"));
+        assert!(!this.read(cx).graph.as_ref().unwrap().filters_open);
+
+        window.click("graph-filters", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("graph-search-input", 0usize)).is_some());
+        assert!(this.read(cx).graph.as_ref().unwrap().filters_open);
+
+        window.click("graph-filters", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("graph-search-input", 0usize)).is_none());
+        assert!(!this.read(cx).graph.as_ref().unwrap().filters_open);
+    })
+    .unwrap();
+    let _ = std::fs::remove_dir_all(repo.parent().unwrap());
+}
+
+#[gpui_kit::test]
+async fn graph_filter_count_stays_visible_when_the_filters_are_folded(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo = fixture("filters-count");
+    let (window, this) = open(cx, repo.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        this.update(cx, |p, cx| p.open_git_graph(0, window, cx));
+    })
+    .unwrap();
+    settle(cx, None, |cx| {
+        this.read_with(cx, |p, _| {
+            p.graph
+                .as_ref()
+                .is_some_and(|g| !g.loading && g.commits.len() == 4)
+        })
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("graph-filters", cx);
+        window.render_frame(cx);
+        this.update(cx, |p, cx| {
+            let inputs = p.graph.as_ref().unwrap().search_inputs.clone();
+            inputs[1].update(cx, |input, cx| input.set_value("Fixture", window, cx));
+            inputs[5].update(cx, |input, cx| input.set_value("a.txt", window, cx));
+        });
+        window.render_frame(cx);
+        window.click("graph-search", cx);
+    })
+    .unwrap();
+    settle(cx, None, |cx| {
+        this.read_with(cx, |p, _| p.graph.as_ref().is_some_and(|g| !g.loading))
+    });
+    this.read_with(cx, |p, _| {
+        let graph = p.graph.as_ref().unwrap();
+        let count = graph.active_filter_count();
+        assert_eq!(count, 2);
+        assert_eq!(filter_label(count), "筛选 · 2");
+        assert!(
+            graph.filters_open,
+            "applying a filter keeps the inputs open"
+        );
+    });
+
+    // Folding the inputs leaves the applied count on the header button.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("graph-filters", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    this.read_with(cx, |p, _| {
+        let graph = p.graph.as_ref().unwrap();
+        assert!(!graph.filters_open);
+        assert_eq!(graph.active_filter_count(), 2);
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(("graph-search-input", 0usize)).is_none());
+        assert_eq!(window.find("graph-filters").label(), Some("筛选 · 2"));
+        // Clearing is one click away once the filters are open again.
+        window.click("graph-filters", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("graph-search-clear").is_some());
+        window.click("graph-search-clear", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("graph-filters").label(), Some("筛选"));
+    })
+    .unwrap();
+    settle(cx, None, |cx| {
+        this.read_with(cx, |p, _| p.graph.as_ref().is_some_and(|g| !g.loading))
+    });
+    this.read_with(cx, |p, _| {
+        let graph = p.graph.as_ref().unwrap();
+        assert_eq!(graph.active_filter_count(), 0);
+        assert_eq!(filter_label(graph.active_filter_count()), "筛选");
     });
     let _ = std::fs::remove_dir_all(repo.parent().unwrap());
 }

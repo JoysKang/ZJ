@@ -253,6 +253,9 @@ pub(super) struct GitGraph {
     pub repo: workspace_editor_core::Repository,
     scope: GraphScope,
     search: workspace_editor_git::CommitSearch,
+    /// Whether the filter inputs show under the header. Collapsed by default; the header's
+    /// 筛选 button reveals them, and its count keeps applied filters visible while folded.
+    filters_open: bool,
     search_inputs: Vec<Entity<InputState>>,
     search_subscriptions: Vec<Subscription>,
     /// The branch filter's choices, loaded with the first page.
@@ -294,6 +297,7 @@ impl GitGraph {
             repo,
             scope: GraphScope::All,
             search: Default::default(),
+            filters_open: false,
             search_inputs: Vec::new(),
             search_subscriptions: Vec::new(),
             branches: Vec::new(),
@@ -338,6 +342,23 @@ impl GitGraph {
                 .unwrap_or(reference)
                 .to_string(),
         }
+    }
+
+    /// How many commit filters are in effect. The header's 筛选 button shows this while the
+    /// inputs are folded, so applied narrowing never disappears.
+    fn active_filter_count(&self) -> usize {
+        let search = &self.search;
+        [
+            !search.message.trim().is_empty(),
+            !search.author.trim().is_empty(),
+            !search.since.trim().is_empty(),
+            !search.until.trim().is_empty(),
+            !search.hash.trim().is_empty(),
+            search.path.is_some(),
+        ]
+        .into_iter()
+        .filter(|active| *active)
+        .count()
     }
 }
 
@@ -711,12 +732,27 @@ impl Workbench {
             .flex_wrap()
             .gap_2()
             .p_2()
-            .children(graph.search_inputs.iter().map(|input| {
-                div()
-                    .flex_1()
-                    .min_w(theme::DIFF_CONTEXT_MIN_WIDTH)
-                    .child(Input::new(input).small())
-            }))
+            .children(
+                graph
+                    .search_inputs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, input)| {
+                        div()
+                            .id(("graph-search-input", index))
+                            .flex_1()
+                            .min_w(theme::DIFF_CONTEXT_MIN_WIDTH)
+                            .child(Input::new(input).small())
+                            .map(|input| {
+                                #[cfg(test)]
+                                let input = {
+                                    use gpui_kit::test::TestSupportExt;
+                                    input.test_support()
+                                };
+                                input
+                            })
+                    }),
+            )
             .child(
                 Button::new("graph-search")
                     .small()
@@ -808,6 +844,27 @@ impl Workbench {
             .child(div().font_weight(FontWeight::MEDIUM).child(name))
             .child(filter)
             .child(
+                Button::new("graph-filters")
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::Search)
+                    .label(filter_label(graph.active_filter_count()))
+                    .tooltip(if graph.filters_open {
+                        "收起筛选"
+                    } else {
+                        "展开筛选"
+                    })
+                    .accessibility_label(filter_label(graph.active_filter_count()))
+                    .toggled(graph.filters_open)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let Some(graph) = &mut this.graph else {
+                            return;
+                        };
+                        graph.filters_open = !graph.filters_open;
+                        cx.notify();
+                    })),
+            )
+            .child(
                 div()
                     .flex_1()
                     .text_color(colors.muted)
@@ -853,7 +910,7 @@ impl Workbench {
             .size_full()
             .bg(colors.editor)
             .child(self.graph_header(graph, cx))
-            .child(self.graph_search_bar(graph, cx))
+            .children(graph.filters_open.then(|| self.graph_search_bar(graph, cx)))
             .child(div().flex_1().min_h_0().child(list))
             .children(
                 graph
@@ -907,13 +964,12 @@ impl Workbench {
             })
             .child(self.graph_lanes(index, graph, colors, cx))
             .children({
-                let lane = colors.graph_lanes[graph.rows[index].color % colors.graph_lanes.len()];
                 commit
                     .refs
                     .iter()
                     .enumerate()
                     .map(|(ref_index, reference)| {
-                        let chip = ref_chip(reference, lane, colors);
+                        let chip = ref_chip(reference, selected, colors);
                         if reference.kind == RefKind::Tag {
                             let repo = graph.repo.id.clone();
                             let name = reference.name.clone();
@@ -1703,6 +1759,15 @@ impl Workbench {
     }
 }
 
+/// The 筛选 button's text; the count keeps applied filters visible while the inputs are folded.
+fn filter_label(active: usize) -> String {
+    if active == 0 {
+        "筛选".to_string()
+    } else {
+        format!("筛选 · {active}")
+    }
+}
+
 /// Keep untrusted message controls visible; the copy action retains the original text.
 fn tag_display_text(message: &str) -> String {
     let mut displayed = String::with_capacity(message.len());
@@ -1811,14 +1876,21 @@ fn limited(names: &[&str]) -> String {
     kept.join("、")
 }
 
-/// A branch / remote / tag / HEAD chip in front of the subject, outlined in the commit's lane
-/// color as in VS Code Git Graph; the checked-out branch is filled with the accent.
-fn ref_chip(reference: &GraphRef, lane: Hsla, colors: theme::Colors) -> AnyElement {
+/// A branch / remote / tag / HEAD chip in front of the subject: an outlined pill with a 1 px
+/// accent border and accent text on a transparent background, so the row's hover or selection
+/// shows through instead of a solid fill. On the selected row the border and text switch to
+/// `selected_fg` for contrast. The graph's lane colors remain on the lines and nodes.
+fn ref_chip(reference: &GraphRef, selected: bool, colors: theme::Colors) -> AnyElement {
     let (icon, label) = match reference.kind {
         RefKind::Head => (None, "HEAD".to_string()),
         RefKind::Branch => (Some(IconName::GitBranch), reference.name.clone()),
         RefKind::Remote => (Some(IconName::Cloud), reference.name.clone()),
         RefKind::Tag => (Some(IconName::Tag), reference.name.clone()),
+    };
+    let ref_color = if selected {
+        colors.selected_fg
+    } else {
+        colors.accent
     };
     h_flex()
         .flex_shrink_0()
@@ -1829,19 +1901,13 @@ fn ref_chip(reference: &GraphRef, lane: Hsla, colors: theme::Colors) -> AnyEleme
         .items_center()
         .rounded(theme::RADIUS)
         .border_1()
-        .border_color(lane)
+        .border_color(ref_color)
         .text_size(theme::TEXT_BADGE)
-        .map(|chip| {
-            if reference.head {
-                chip.bg(colors.accent).text_color(colors.badge_fg)
-            } else {
-                chip.bg(colors.keycap).text_color(colors.foreground)
-            }
-        })
+        .text_color(ref_color)
         .children(icon.map(|icon| {
             Icon::new(icon)
                 .size(theme::TEXT_CAPTION)
-                .when(!reference.head, |icon| icon.text_color(lane))
+                .text_color(ref_color)
         }))
         .child(label)
         .into_any_element()
@@ -1874,6 +1940,29 @@ mod tests {
                 (row.lane, down)
             })
             .collect()
+    }
+
+    #[test]
+    fn filter_count_and_label_reflect_applied_fields() {
+        let mut graph = GitGraph::new(workspace_editor_core::Repository {
+            id: RepoId("/tmp/repo/.git".into()),
+            worktree: "/tmp/repo".into(),
+            common_dir: "/tmp/repo/.git".into(),
+        });
+        assert_eq!(graph.active_filter_count(), 0);
+        assert_eq!(filter_label(0), "筛选");
+        graph.search.message = "fix".into();
+        graph.search.author = "Fixture".into();
+        assert_eq!(graph.active_filter_count(), 2);
+        assert_eq!(filter_label(2), "筛选 · 2");
+        // Whitespace-only text is not a filter; the other fields stay counted.
+        graph.search.message = "  ".into();
+        assert_eq!(graph.active_filter_count(), 1);
+        graph.search.since = "2024-01-01".into();
+        graph.search.until = "2024-02-01".into();
+        graph.search.hash = "abc".into();
+        graph.search.path = Some("a.txt".into());
+        assert_eq!(graph.active_filter_count(), 5);
     }
 
     #[test]
