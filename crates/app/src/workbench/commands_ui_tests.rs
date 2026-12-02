@@ -50,7 +50,16 @@ async fn edit_menu_actions_follow_the_focused_input(cx: &mut TestAppContext) {
             .iter()
             .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>(),
-        ["撤销", "重做", "剪切", "复制", "粘贴", "全选"]
+        [
+            "撤销",
+            "重做",
+            "剪切",
+            "复制",
+            "粘贴",
+            "全选",
+            "在文件中查找",
+            "更改行尾序列"
+        ]
     );
     cx.update_window(handle.into(), |_, window, cx| {
         this.update(cx, |p, cx| p.find_in_files(window, cx));
@@ -105,6 +114,44 @@ async fn edit_menu_actions_follow_the_focused_input(cx: &mut TestAppContext) {
         assert_eq!(p.documents[0].editor.read(cx).value().as_str(), "pasted");
         assert_eq!(p.search.query.read(cx).value().as_str(), "query");
     });
+}
+
+/// The command center, title-bar, tab-bar, status-bar and terminal-panel buttons whose
+/// actions can be dispatched globally also have a menu-bar entry. Shortcuts are not repeated
+/// here: the native menu reads them from the keymap.
+#[gpui_kit::test]
+async fn menu_bar_entries_cover_toolbar_and_header_actions(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(crate::settings::Settings::default());
+        crate::install_menus(cx);
+    });
+    let menus = cx.update(|cx| cx.get_menus().unwrap());
+    for (menu_name, label) in [
+        ("ZJ", "设置…"),
+        ("ZJ", "打开设置文件 (JSON)"),
+        ("编辑", "在文件中查找"),
+        ("编辑", "更改行尾序列"),
+        ("查看", "切换侧栏"),
+        ("查看", "聚焦源代码管理"),
+        ("查看", "切换 Markdown 预览"),
+        ("查看", "切换终端"),
+        ("查看", "新建终端"),
+        ("查看", "拆分终端"),
+        ("查看", "关闭终端"),
+        ("转到", "转到文件…"),
+    ] {
+        let Some(menu) = menus.iter().find(|menu| menu.name == menu_name) else {
+            panic!("缺少菜单 {menu_name}");
+        };
+        let found = menu.items.iter().any(|item| {
+            let OwnedMenuItem::Action { name, .. } = item else {
+                return false;
+            };
+            name.as_str() == label
+        });
+        assert!(found, "{menu_name} 菜单缺少「{label}」");
+    }
 }
 
 /// The rows the panel lists: (label, keycap labels).
