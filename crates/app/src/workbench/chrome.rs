@@ -15,6 +15,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
+use workspace_editor_git::ChangeKind;
 
 fn status_item(id: &'static str, colors: theme::Colors) -> Stateful<Div> {
     h_flex()
@@ -31,6 +32,16 @@ fn status_action(
     label: impl Into<SharedString>,
     colors: theme::Colors,
 ) -> gpui_kit::base::Button {
+    status_button(id, label, colors.foreground, colors)
+}
+
+/// `active` is the text color on hover and keyboard focus.
+fn status_button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    active: Hsla,
+    colors: theme::Colors,
+) -> gpui_kit::base::Button {
     gpui_kit::base::Button::new(id)
         .accessibility_label(label)
         .h_full()
@@ -38,8 +49,24 @@ fn status_action(
         .gap_1()
         .min_w_0()
         .cursor_default()
-        .hover(|item| item.bg(colors.hover).text_color(colors.foreground))
-        .focus_visible(|item| item.bg(colors.input_bg).text_color(colors.foreground))
+        .hover(move |item| item.bg(colors.hover).text_color(active))
+        .focus_visible(move |item| item.bg(colors.input_bg).text_color(active))
+}
+
+/// A failure or conflict entry: semantic color and icon next to the words, so the state is
+/// not conveyed by color alone. It keeps its color on hover instead of turning into an
+/// ordinary status action.
+fn status_alert_action(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    color: Hsla,
+    colors: theme::Colors,
+) -> gpui_kit::base::Button {
+    status_button(id, label, color, colors).text_color(color)
+}
+
+fn status_alert(id: &'static str, color: Hsla, colors: theme::Colors) -> Stateful<Div> {
+    status_item(id, colors).text_color(color)
 }
 
 impl Workbench {
@@ -223,13 +250,36 @@ impl Workbench {
                 .map(|diff| super::language_for(&diff.path).1),
             _ => document.map(|doc| doc.language),
         };
-        let icon = |name: IconName| {
+        let icon = |name: IconName, color: Hsla| {
             Icon::new(name)
                 .size(theme::SMALL_ICON_SIZE)
-                .text_color(colors.muted)
+                .text_color(color)
         };
         // As in VS Code: the branch opens 签出到…; with an upstream, 同步更改 shows ↓M ↑N.
         let active = self.active_group();
+        let git_failures = self
+            .groups
+            .iter()
+            .filter(|group| matches!(&group.status, Some(Err(_))))
+            .count();
+        let git_failure_reason = self.groups.iter().find_map(|group| match &group.status {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        });
+        // Derived from the status already loaded for Source Control; the status bar does not
+        // start a query of its own.
+        let conflicts: usize = self
+            .groups
+            .iter()
+            .filter_map(|group| group.status.as_ref()?.as_ref().ok())
+            .map(|status| {
+                status
+                    .changes
+                    .iter()
+                    .filter(|change| change.kind == ChangeKind::Conflict)
+                    .count()
+            })
+            .sum();
         let sync = active.and_then(|g| {
             let status = self.groups[g].status.as_ref()?.as_ref().ok()?;
             let upstream = status.upstream.clone()?;
@@ -246,7 +296,7 @@ impl Workbench {
                         colors,
                     )
                     .max_w(theme::STATUS_BRANCH_MAX_WIDTH)
-                    .child(icon(IconName::GitBranch))
+                    .child(icon(IconName::GitBranch, colors.muted))
                     .child(
                         div()
                             .min_w_0()
@@ -277,7 +327,7 @@ impl Workbench {
                     status_action("status-sync", tooltip.clone(), colors)
                         .disabled(pending)
                         .flex_shrink_0()
-                        .child(icon(IconName::RefreshCw))
+                        .child(icon(IconName::RefreshCw, colors.muted))
                         .when_some(counts, |item, counts| item.child(counts))
                         .when(pending, |item| item.opacity(theme::DIMMED_OPACITY))
                         .tooltip(move |window, cx| {
@@ -292,17 +342,52 @@ impl Workbench {
                         })),
                 )
             })
+            .when(conflicts > 0, |bar| {
+                bar.child(
+                    status_alert("status-conflicts", colors.conflict, colors)
+                        .flex_shrink_0()
+                        .child(icon(IconName::GitMerge, colors.conflict))
+                        .child(format!("{conflicts} 个冲突"))
+                        .tooltip(|window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(
+                                "工作区中有合并冲突，在源代码管理中解决",
+                            )
+                            .build(window, cx)
+                        }),
+                )
+            })
+            .when(git_failures > 0, |bar| {
+                let label = if git_failures == 1 {
+                    "Git 查询失败".to_owned()
+                } else {
+                    format!("{git_failures} 个仓库 Git 查询失败")
+                };
+                let reason = git_failure_reason
+                    .clone()
+                    .unwrap_or_else(|| "Git 状态查询失败".to_owned());
+                bar.child(
+                    status_alert("status-git-failure", colors.deleted, colors)
+                        .flex_shrink_0()
+                        .child(icon(IconName::TriangleAlert, colors.deleted))
+                        .child(label)
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(reason.clone())
+                                .build(window, cx)
+                        }),
+                )
+            })
             .when(!self.issues.is_empty(), |bar| {
                 let count = self.issues.len();
                 // A real Button, so Enter and Space open the list like a click does.
                 bar.child(
-                    status_action(
+                    status_alert_action(
                         "status-issues",
                         format!("查看 {count} 项仓库错误的原文"),
+                        colors.deleted,
                         colors,
                     )
                     .flex_shrink_0()
-                    .child(icon(IconName::TriangleAlert))
+                    .child(icon(IconName::TriangleAlert, colors.deleted))
                     .child(format!("{count} 项仓库错误"))
                     .tooltip(|window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new("打开全部仓库错误的原文")
@@ -325,23 +410,27 @@ impl Workbench {
                 // A real Button: a background failure must not take the keyboard, but it
                 // stays one click or Return away.
                 bar.child(
-                    status_action("status-save-failure", label.clone(), colors)
-                        .flex_shrink_0()
-                        .child(icon(IconName::TriangleAlert))
-                        .child(label)
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(reason.clone())
-                                .build(window, cx)
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.show_deferred_notices(window, cx)
-                        })),
+                    status_alert_action(
+                        "status-save-failure",
+                        label.clone(),
+                        colors.deleted,
+                        colors,
+                    )
+                    .flex_shrink_0()
+                    .child(icon(IconName::TriangleAlert, colors.deleted))
+                    .child(label)
+                    .tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(reason.clone()).build(window, cx)
+                    })
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.show_deferred_notices(window, cx)),
+                    ),
                 )
             })
             .when_some(self.watch.error.clone(), |bar, error| {
                 bar.child(
-                    status_item("status-watch-error", colors)
-                        .child(icon(IconName::TriangleAlert))
+                    status_alert("status-watch-error", colors.deleted, colors)
+                        .child(icon(IconName::TriangleAlert, colors.deleted))
                         .child("文件监听异常")
                         .tooltip(move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(error.clone())
@@ -360,13 +449,14 @@ impl Workbench {
                     // Derived from the groups, so it follows the next successful check; the
                     // reasons stay in the dialog instead of a tooltip.
                     bar.child(
-                        status_action(
+                        status_alert_action(
                             "status-remote-failure",
                             format!("查看 {count} 个仓库远端检查失败的原因"),
+                            colors.deleted,
                             colors,
                         )
                         .flex_shrink_0()
-                        .child(icon(IconName::TriangleAlert))
+                        .child(icon(IconName::TriangleAlert, colors.deleted))
                         .child(format!("{count} 个仓库远端检查失败"))
                         .tooltip(|window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new("打开失败原因")
