@@ -2244,6 +2244,9 @@ impl Workbench {
                                                 cx.notify();
                                             },
                                         );
+                                        if this.scm_repo.is_none() {
+                                            this.scm_repo = Some(repo.id.clone());
+                                        }
                                         this.groups.push(Group {
                                             repo,
                                             status: None,
