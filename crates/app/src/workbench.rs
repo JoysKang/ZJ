@@ -512,8 +512,8 @@ pub struct Workbench {
     hide_clean_repos: bool,
     /// Search skips .gitignore'd files (settings): a change re-runs the shown results.
     search_excludes: bool,
-    /// Source Control rows vary in height (repository rows wrap long branch names), so they
-    /// use a measured list instead of `uniform_list`.
+    /// Source Control rows vary in height (a failed repository status adds a red line
+    /// under its header), so they use a measured list instead of `uniform_list`.
     scm_list: ListState,
     /// The file row the Source Control keyboard acts on (↑ / ↓, Return, Space, ⌘⌫).
     scm_selected: Option<scm::ScmSelection>,

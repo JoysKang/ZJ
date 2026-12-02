@@ -901,6 +901,40 @@ async fn inactive_commit_button_does_not_keep_the_active_fill(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+async fn branch_shares_the_repository_title_line(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo = fixture("title-line", 0);
+    let (window, this) = open(cx, repo.clone());
+    this.update(cx, |p, cx| {
+        p.sidebar = Sidebar::SourceControl;
+        cx.notify();
+    });
+    let cx = &mut gpui_kit::VisualTestContext::from_window(window.into(), cx);
+    cx.update(|window, cx| window.render_frame(cx));
+    let row = cx.debug_bounds("scm-repo-row").unwrap();
+    let branch = cx.debug_bounds("scm-repo-branch").unwrap();
+    let more = cx.update(|window, _| window.find(("scm-repo-more", 0usize)).bounds());
+    assert_eq!(
+        row.size.height,
+        theme::ROW_HEIGHT,
+        "a clean repository header is one line"
+    );
+    assert!(
+        branch.top() >= row.top() && branch.bottom() <= row.bottom(),
+        "the branch {branch:?} is not on the header line {row:?}"
+    );
+    assert!(
+        (branch.center().y - more.center().y).abs() <= px(1.),
+        "the branch {branch:?} is not centered on the header line {more:?}"
+    );
+    assert!(
+        branch.right() <= more.left(),
+        "the branch {branch:?} runs into the header actions at {more:?}"
+    );
+    let _ = std::fs::remove_dir_all(repo.parent().unwrap());
+}
+
+#[gpui_kit::test]
 async fn empty_commit_reveals_and_focuses_its_message(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let repo = fixture("commit-focus", 0);

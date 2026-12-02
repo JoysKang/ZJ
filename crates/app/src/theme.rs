@@ -216,7 +216,7 @@ pub const DIFF_RULER_MIN: Pixels = px(3.);
 pub const DIALOG_WIDTH: Pixels = px(520.);
 /// Its raw output scrolls inside this height, so a long Git error stays bounded.
 pub const DIALOG_DETAIL_MAX: Pixels = px(260.);
-/// Source Control repository rows: the branch line under the name, and wrapped lines.
+/// Source Control repository rows: the branch and error caption lines, and wrapped text.
 pub const SCM_DETAIL_LINE: Pixels = px(20.);
 /// Centers a `SCM_DETAIL_LINE` line inside a `ROW_HEIGHT` row: derived from the two, not a
 /// spacing choice (the one value off the 4 px grid).

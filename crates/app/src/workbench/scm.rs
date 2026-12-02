@@ -584,8 +584,9 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// Repository identity and actions share the first line; branch and sync own a stable
-    /// second line aligned with the name. Long identifiers wrap at `/` `-` `_`.
+    /// The repository name, branch and sync actions share one line, so many clean
+    /// repositories stay compact; only an error takes a second, red line under them.
+    /// Long identifiers truncate with an ellipsis, the branch after the name.
     fn scm_repo_row(
         &self,
         index: usize,
@@ -607,8 +608,8 @@ impl Workbench {
             .and_then(|root| worktree.parent()?.strip_prefix(root).ok())
             .map(|path| path.to_string_lossy().replace(SINGLE_LINE, "⏎"))
             .filter(|path| !path.is_empty());
-        // VS Code's two status items: the branch (opens 签出到…) and, with an upstream,
-        // 拉取 incoming commits or 同步更改 with ↓M ↑N; or the error.
+        // VS Code's status items: the branch (opens 签出到…) and, with an upstream,
+        // 拉取 incoming commits or 同步更改 with ↓M ↑N. A failed status is a red line below.
         let status = group.status.as_ref().and_then(|s| s.as_ref().ok());
         let error = match &group.status {
             Some(Err(error)) => Some(format!("错误：{error}")),
@@ -647,28 +648,16 @@ impl Workbench {
         let id = group.repo.id.clone();
         let weak = cx.weak_entity();
         let expanded = group.expanded;
-        let left = h_flex()
+        // The name owns the space the branch does not need; it truncates before the actions.
+        let name_line = div()
             .min_w_0()
-            .flex_1()
-            .items_start()
-            .gap_1()
-            .child(
-                div()
-                    .h(theme::ROW_HEIGHT)
-                    .flex()
-                    .items_center()
-                    .flex_shrink_0()
-                    .child(chevron(expanded, colors.muted)),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .py(theme::SCM_LINE_PAD)
-                    .text_size(theme::TEXT_BODY)
-                    .line_height(theme::SCM_DETAIL_LINE)
-                    .font_weight(FontWeight::MEDIUM)
-                    .child(title_text),
-            );
+            .flex_shrink(1.)
+            .truncate()
+            .py(theme::SCM_LINE_PAD)
+            .text_size(theme::TEXT_BODY)
+            .line_height(theme::SCM_DETAIL_LINE)
+            .font_weight(FontWeight::MEDIUM)
+            .child(title_text);
         let pending = group.write_pending;
         let commit_disabled = commit_unavailable.is_some();
         let commit_bg = if commit_disabled {
@@ -757,7 +746,7 @@ impl Workbench {
                 .id(id)
                 .min_w_0()
                 .flex_shrink(1.)
-                .items_start()
+                .items_center()
                 .gap_1()
                 .px_1()
                 .my(theme::SCM_LINE_PAD)
@@ -782,32 +771,28 @@ impl Workbench {
                         .child(Icon::new(icon).size(theme::SMALL_ICON_SIZE)),
                 )
                 .when_some(text, |item, text| {
-                    item.child(div().min_w_0().child(soft_breaks(&text)))
+                    item.child(div().min_w_0().truncate().child(soft_breaks(&text)))
                 })
         };
-        let right = h_flex()
-            .w_full()
+        let publish = status.is_some_and(|s| {
+            s.upstream.is_none()
+                && !s.upstream_configured
+                && !matches!(s.oid.as_deref(), None | Some("(initial)"))
+                && s.branch.as_deref() != Some("(detached)")
+        });
+        let has_status = branch.is_some() || sync.is_some() || publish;
+        // Branch, sync and publish follow the name on the same line; they may truncate
+        // before the fixed actions at the right edge.
+        let status_items = h_flex()
             .min_w_0()
-            .pl(theme::ICON_SIZE + theme::ROW_INSET)
-            .flex_wrap()
-            .items_start()
-            .gap_0()
-            .when_some(error, |right, error| {
-                right.child(
-                    div()
-                        .min_w_0()
-                        .flex_shrink(1.)
-                        .py(theme::SCM_LINE_PAD)
-                        .text_size(theme::TEXT_CAPTION)
-                        .line_height(theme::SCM_DETAIL_LINE)
-                        .text_color(colors.deleted)
-                        .child(soft_breaks(&error)),
-                )
-            })
-            .when_some(branch, |right, branch| {
+            .flex_shrink(1.)
+            .items_center()
+            .gap_1()
+            .when_some(branch, |status_items, branch| {
                 let tooltip = format!("{branch}，签出分支…");
-                right.child(
+                status_items.child(
                     item(("scm-repo-branch", g), IconName::GitBranch, Some(branch))
+                        .debug_selector(|| "scm-repo-branch".into())
                         .tooltip(move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(tooltip.clone())
                                 .build(window, cx)
@@ -820,7 +805,7 @@ impl Workbench {
                         })),
                 )
             })
-            .when_some(sync, |right, (upstream, behind, counts)| {
+            .when_some(sync, |status_items, (upstream, behind, counts)| {
                 let pull = behind > 0;
                 let mut tooltip = if pull {
                     format!("从 {upstream} 拉取 {behind} 个提交")
@@ -838,7 +823,7 @@ impl Workbench {
                 } else {
                     ("scm-repo-sync", WriteOperation::Sync)
                 };
-                right.child(
+                status_items.child(
                     Button::new((id, g))
                         .xsmall()
                         .custom(
@@ -864,26 +849,34 @@ impl Workbench {
                         })),
                 )
             })
-            .when(
-                status.is_some_and(|s| {
-                    s.upstream.is_none()
-                        && !s.upstream_configured
-                        && !matches!(s.oid.as_deref(), None | Some("(initial)"))
-                        && s.branch.as_deref() != Some("(detached)")
-                }),
-                |right| {
-                    right.child(
-                        action(("scm-publish", g), IconName::Cloud, "发布分支", cx)
-                            .disabled(pending)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.open_publish_branch(g, window, cx);
-                            })),
-                    )
-                },
-            );
+            .when(publish, |status_items| {
+                status_items.child(
+                    action(("scm-publish", g), IconName::Cloud, "发布分支", cx)
+                        .disabled(pending)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_publish_branch(g, window, cx);
+                        })),
+                )
+            });
+        let left = h_flex()
+            .min_w_0()
+            .flex_1()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .h(theme::ROW_HEIGHT)
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .child(chevron(expanded, colors.muted)),
+            )
+            .child(name_line)
+            .when(has_status, |left| left.child(status_items));
         v_flex()
             .id(("scm-row", index))
+            .debug_selector(|| "scm-repo-row".into())
             .group(hover)
             .w_full()
             .pl(theme::ROW_INSET)
@@ -899,11 +892,23 @@ impl Workbench {
                 h_flex()
                     .w_full()
                     .min_w_0()
-                    .items_start()
+                    .items_center()
                     .child(left)
                     .child(actions),
             )
-            .child(right)
+            .when_some(error, |row, error| {
+                row.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .pl(theme::ICON_SIZE + theme::ROW_INSET)
+                        .py(theme::SCM_LINE_PAD)
+                        .text_size(theme::TEXT_CAPTION)
+                        .line_height(theme::SCM_DETAIL_LINE)
+                        .text_color(colors.deleted)
+                        .child(soft_breaks(&error)),
+                )
+            })
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
             })
