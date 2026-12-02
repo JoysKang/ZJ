@@ -14,6 +14,7 @@ use gpui_kit::{
         Disableable, Sizable, Theme,
         button::{Button, ButtonVariants},
         h_flex,
+        menu::{DropdownMenu, PopupMenuItem},
         scroll::Scrollbar,
         v_flex,
     },
@@ -724,41 +725,66 @@ impl Workbench {
                         this.diff_review_changed(window, cx);
                     })),
             )
-            .child(
-                Button::new("diff-export-patch")
-                    .ghost()
-                    .xsmall()
-                    .label("导出补丁")
-                    .disabled(self.diff.source.is_none())
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.export_diff_patch(window, cx)),
-                    ),
-            )
-            .child(
-                Button::new("diff-open-patch")
-                    .ghost()
-                    .xsmall()
-                    .label("打开补丁")
-                    .on_click(cx.listener(|this, _, window, cx| this.open_patch_file(window, cx))),
-            )
-            .child(
-                action("diff-copy-patch", IconName::Copy, "复制完整 Diff")
-                    .disabled(self.diff.source.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some((patch, _)) = &this.diff.source {
-                            cx.write_to_clipboard(ClipboardItem::new_string(patch.to_string()));
-                        }
-                    })),
-            )
-            .child(
-                action("diff-open-file", IconName::File, "打开文件")
-                    .disabled(self.diff_file_deleted())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if let Some(path) = this.diff.tab.as_ref().map(|d| d.path.clone()) {
-                            this.scm_open_file(&path, window, cx);
-                        }
-                    })),
-            )
+            .child(self.render_diff_more(cx))
+            .into_any_element()
+    }
+
+    /// Low-frequency actions live in one menu so the toolbar keeps the path, direction,
+    /// change counts and navigation in view. Every item stays reachable with the same result.
+    fn render_diff_more(&self, cx: &mut Context<Self>) -> AnyElement {
+        let weak = cx.weak_entity();
+        let can_export = self.diff.source.is_some();
+        let deleted = self.diff_file_deleted();
+        Button::new("diff-more")
+            .ghost()
+            .xsmall()
+            .flex_shrink_0()
+            .icon(IconName::Ellipsis)
+            .tooltip("更多操作")
+            .accessibility_label("更多操作")
+            .dropdown_menu(move |menu, _, _| {
+                let export = weak.clone();
+                let open_patch = weak.clone();
+                let copy = weak.clone();
+                let open_file = weak.clone();
+                super::menu_style::compact_menu(menu)
+                    .item(
+                        PopupMenuItem::new("导出补丁")
+                            .disabled(!can_export)
+                            .on_click(move |_, window, cx| {
+                                let _ = export
+                                    .update(cx, |this, cx| this.export_diff_patch(window, cx));
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new("打开补丁").on_click(move |_, window, cx| {
+                            let _ =
+                                open_patch.update(cx, |this, cx| this.open_patch_file(window, cx));
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::new("复制完整 Diff")
+                            .disabled(!can_export)
+                            .on_click(move |_, _, cx| {
+                                let _ = copy.update(cx, |this, cx| {
+                                    if let Some((patch, _)) = &this.diff.source {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            patch.to_string(),
+                                        ));
+                                    }
+                                });
+                            }),
+                    )
+                    .item(PopupMenuItem::new("打开文件").disabled(deleted).on_click(
+                        move |_, window, cx| {
+                            let _ = open_file.update(cx, |this, cx| {
+                                if let Some(path) = this.diff.tab.as_ref().map(|d| d.path.clone()) {
+                                    this.scm_open_file(&path, window, cx);
+                                }
+                            });
+                        },
+                    ))
+            })
             .into_any_element()
     }
 

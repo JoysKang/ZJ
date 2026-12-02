@@ -115,10 +115,9 @@ async fn diff_context_keeps_actions_visible_in_narrow_windows(cx: &mut TestAppCo
                 for id in [
                     "diff-file-path",
                     "diff-comparison",
-                    "diff-copy-patch",
                     "diff-layout",
-                    "diff-open-file",
                     "diff-next",
+                    "diff-more",
                 ] {
                     let bounds = window.find(id).bounds();
                     assert!(
@@ -130,7 +129,14 @@ async fn diff_context_keeps_actions_visible_in_narrow_windows(cx: &mut TestAppCo
                         "{id} is outside context at {width}: {bounds:?}, {context:?}"
                     );
                 }
-                window.click("diff-copy-patch", cx);
+                window.click("diff-more", cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle.into(), |_, window, cx| {
+                window.render_frame(cx);
+                // "复制完整 Diff" is the third item of the ⋯ menu.
+                window.within("popup-menu").click(2usize, cx);
             })
             .unwrap();
             cx.run_until_parked();

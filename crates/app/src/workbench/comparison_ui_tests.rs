@@ -355,7 +355,14 @@ async fn patch_file_preflight_preview_export_and_confirmed_apply(cx: &mut TestAp
     let export = f.0.with_extension("export.patch");
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click("diff-export-patch", cx);
+        window.click("diff-more", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // "导出补丁" is the first item of the ⋯ menu.
+        window.within("popup-menu").click(0usize, cx);
     })
     .unwrap();
     cx.simulate_new_path_selection(|_| Some(export.clone()));

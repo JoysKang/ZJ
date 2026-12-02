@@ -3,7 +3,7 @@ use super::super::test_support::{open_window, settle};
 use super::*;
 #[allow(unused_imports)]
 use core::prelude::v1::test;
-use gpui_kit::{TestAppContext, test::TestWindowExt};
+use gpui_kit::{TestAppContext, test::TestAppContextExt, test::TestWindowExt};
 
 #[gpui_kit::test]
 async fn diff_selection_partial_first_row_does_not_highlight_unselected_prefix(
@@ -239,6 +239,114 @@ async fn expanding_unchanged_regions_lands_on_the_first_change(cx: &mut TestAppC
             );
         });
     }
+}
+
+#[gpui_kit::test]
+async fn diff_header_keeps_primary_controls_and_secondary_actions_reach_the_same_results(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let (handle, this) = open_window(cx, None, crate::settings::Settings::default());
+    let dir = std::env::temp_dir().join(format!("zj-diff-more-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("more.txt");
+    let old = "old();\n";
+    std::fs::write(&path, old).unwrap();
+    let patch: Arc<str> = crate::save::text_patch(old, "new();\n").into();
+    let patch_text = patch.to_string();
+    cx.update_window(handle.into(), |_, window, cx| {
+        this.update(cx, |p, cx| {
+            p.show_diff_tab(
+                DiffTab {
+                    label: "more.txt".into(),
+                    tooltip: "more.txt".into(),
+                    path: path.clone(),
+                    source: DiffSource::Local(patch.clone(), "old → new"),
+                    checkpoint: None,
+                },
+                window,
+                cx,
+            )
+        });
+    })
+    .unwrap();
+    settle(cx, None, |cx| {
+        this.read_with(cx, |p, _| p.diff.doc.is_some() && !p.diff.loading)
+    });
+    // The header keeps the file, direction, counts and navigation; the low-frequency
+    // actions are no longer separate toolbar buttons.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        for id in [
+            "diff-file-path",
+            "diff-comparison",
+            "diff-previous",
+            "diff-next",
+            "diff-layout",
+            "diff-find",
+            "diff-whitespace",
+            "diff-collapse",
+            "diff-more",
+        ] {
+            assert!(window.find(id).visible(), "{id} must stay in the header");
+        }
+        for id in [
+            "diff-export-patch",
+            "diff-open-patch",
+            "diff-copy-patch",
+            "diff-open-file",
+        ] {
+            assert!(
+                window.try_find(id).is_none(),
+                "{id} belongs in the more menu"
+            );
+        }
+    })
+    .unwrap();
+    // "复制完整 Diff" (third menu item) copies exactly what the toolbar button did.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("diff-more", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("popup-menu").is_some());
+        window.within("popup-menu").click(2usize, cx);
+    })
+    .unwrap();
+    assert_eq!(
+        cx.read_from_clipboard().unwrap().text().unwrap(),
+        patch_text
+    );
+    cx.wait_for(
+        handle.into(),
+        std::time::Duration::from_secs(1),
+        |window, _| window.try_find("popup-menu").is_none(),
+    )
+    .await;
+    // "打开文件" (fourth) opens the diff's file through the same path as before.
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("diff-more", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.within("popup-menu").click(3usize, cx);
+    })
+    .unwrap();
+    settle(cx, Some(handle), |cx| {
+        this.read_with(cx, |p, _| {
+            p.documents
+                .iter()
+                .any(|doc| doc.path.file_name() == path.file_name())
+        })
+    });
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[gpui_kit::test]
