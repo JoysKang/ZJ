@@ -306,6 +306,19 @@ async fn the_graph_shows_lanes_refs_details_and_diffs(cx: &mut TestAppContext) {
     });
     assert_eq!(files, ["b.txt"]);
 
+    // The details panel sizes to its content up to the maximum, leaving the rest to the list.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let details = window.find("graph-details").bounds();
+        assert!(
+            details.size.height < theme::GRAPH_DETAILS_MAX,
+            "details took the {max:?} maximum instead of its content: {details:?}",
+            max = theme::GRAPH_DETAILS_MAX
+        );
+        assert!(details.size.height > theme::SECTION_HEIGHT);
+    })
+    .unwrap();
+
     // Clicking the file opens the commit's diff for it; the graph tab stays open.
     cx.update_window(window.into(), |_, window, cx| {
         this.update(cx, |p, cx| p.graph_open_diff(0, window, cx));

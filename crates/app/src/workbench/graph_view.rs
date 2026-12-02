@@ -1340,7 +1340,8 @@ impl Workbench {
             .collect();
         let tags_row = (!tags.is_empty()).then(|| self.graph_tags_row(&repo, tags, colors, cx));
         v_flex()
-            .h(theme::GRAPH_DETAILS_MAX)
+            .id("graph-details")
+            .max_h(theme::GRAPH_DETAILS_MAX)
             .flex_shrink_0()
             .w_full()
             .border_t_1()
@@ -1349,6 +1350,7 @@ impl Workbench {
             .child(
                 h_flex()
                     .h(theme::SECTION_HEIGHT)
+                    .flex_shrink_0()
                     .w_full()
                     .px_3()
                     .gap_2()
@@ -1423,6 +1425,14 @@ impl Workbench {
             )
             .children(tags_row)
             .child(div().flex_1().min_h_0().child(body))
+            .map(|details| {
+                #[cfg(test)]
+                let details = {
+                    use gpui_kit::test::TestSupportExt;
+                    details.test_support()
+                };
+                details
+            })
             .into_any_element()
     }
 
