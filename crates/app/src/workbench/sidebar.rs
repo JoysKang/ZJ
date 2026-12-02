@@ -609,10 +609,15 @@ impl Workbench {
             .is_some_and(|edit| edit.kind == EditKind::Rename(path.clone()));
         let level = row.depth.saturating_sub(1);
         let decoration: Option<Decoration> = self.explorer.decorations.get(&path).copied();
-        let name_color = match decoration {
+        // The status letter / dot on the right carries the Git state; the name keeps the body
+        // color so a tree full of changes stays calm. Only states that need attention (a
+        // deleted file, a conflict) also tint the name.
+        let name_color = match decoration.map(|decoration| decoration.kind) {
             _ if selected => colors.selected_fg,
-            Some(decoration) => colors.decoration(decoration.kind),
-            None => colors.foreground,
+            Some(kind @ (DecorationKind::Deleted | DecorationKind::Conflict)) => {
+                colors.decoration(kind)
+            }
+            _ => colors.foreground,
         };
         let guides = (0..level).map(|ancestor| {
             div()
