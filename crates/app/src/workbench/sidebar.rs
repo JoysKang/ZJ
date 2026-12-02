@@ -549,10 +549,7 @@ impl Workbench {
                     .bg(colors.hover)
                     .child(div().w(theme::TWISTY_WIDTH).flex_shrink_0())
                     .child(div().pl_1().pr(theme::ROW_INSET * 3.).child(if folder {
-                        Icon::new(IconName::Folder)
-                            .size(theme::FILE_ICON_SIZE)
-                            .text_color(colors.muted)
-                            .into_any_element()
+                        file_icons::icon(file_icons::folder(false)).into_any_element()
                     } else {
                         file_icons::icon(file_icons::for_file("")).into_any_element()
                     }))
@@ -678,18 +675,7 @@ impl Workbench {
                     }),
             )
             .child(div().flex_shrink_0().pl_1().pr_2().child(if directory {
-                Icon::new(if expanded {
-                    IconName::FolderOpen
-                } else {
-                    IconName::Folder
-                })
-                .size(theme::FILE_ICON_SIZE)
-                .text_color(if selected {
-                    colors.selected_fg
-                } else {
-                    colors.muted
-                })
-                .into_any_element()
+                file_icons::icon(file_icons::folder(expanded)).into_any_element()
             } else {
                 file_icons::icon(file_icons::for_file(&name)).into_any_element()
             }))

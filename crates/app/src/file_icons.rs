@@ -4,6 +4,14 @@ use crate::theme;
 use gpui_kit::{IntoElement, Styled, img};
 
 pub const FILE: &str = "file-icons/default_file.svg";
+/// Folders use the same colored set as files, in the Explorer tree.
+pub const FOLDER: &str = "file-icons/default_folder.svg";
+pub const FOLDER_OPENED: &str = "file-icons/default_folder_opened.svg";
+
+/// The colored folder icon, open or closed, matching [`for_file`] and [`icon`].
+pub fn folder(open: bool) -> &'static str {
+    if open { FOLDER_OPENED } else { FOLDER }
+}
 
 /// Exact file names first, then extensions (case-insensitive).
 pub fn for_file(name: &str) -> &'static str {
@@ -117,6 +125,12 @@ mod tests {
     }
 
     #[test]
+    fn folders_use_the_colored_set() {
+        assert_eq!(folder(false), "file-icons/default_folder.svg");
+        assert_eq!(folder(true), "file-icons/default_folder_opened.svg");
+    }
+
+    #[test]
     fn every_icon_is_embedded() {
         let embedded = |path: &str| crate::assets::EXTRA.iter().any(|(name, _)| *name == path);
         for path in [FILE]
@@ -128,7 +142,10 @@ mod tests {
         for (name, _) in crate::assets::EXTRA {
             if name.starts_with("file-icons/") {
                 assert!(
-                    *name == FILE || ASSETS.iter().any(|(_, path)| path == name),
+                    *name == FILE
+                        || *name == FOLDER
+                        || *name == FOLDER_OPENED
+                        || ASSETS.iter().any(|(_, path)| path == name),
                     "{name} is embedded but unused"
                 );
             }

@@ -59,6 +59,8 @@ pub const EXTRA: &[(&str, &[u8])] = &[
     embed!("logo/zj-sprig.png"),
     embed!("logo/zj-sprig-dark.png"),
     embed!("file-icons/default_file.svg"),
+    embed!("file-icons/default_folder.svg"),
+    embed!("file-icons/default_folder_opened.svg"),
     embed!("file-icons/file_type_rust.svg"),
     embed!("file-icons/file_type_markdown.svg"),
     embed!("file-icons/file_type_toml.svg"),
