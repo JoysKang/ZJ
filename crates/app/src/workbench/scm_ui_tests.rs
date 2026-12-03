@@ -1697,6 +1697,121 @@ fn external_merge_refresh(cx: &mut TestAppContext, hold_index: bool, overflow: b
     let _ = std::fs::remove_dir_all(repo.parent().unwrap());
 }
 
+/// A status update re-scans conflicts only for buffers in that repository: with many
+/// repositories a full refresh must not resubmit every open buffer once per repository.
+#[gpui_kit::test]
+fn status_of_another_repository_does_not_scan_conflicts(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo = fixture("conflict-scope", 0);
+    git(&repo, &["switch", "-q", "-c", "feature"]);
+    std::fs::write(repo.join("a.txt"), "feature\n").unwrap();
+    git(&repo, &["commit", "-q", "-am", "feature"]);
+    git(&repo, &["switch", "-q", "main"]);
+    std::fs::write(repo.join("a.txt"), "main\n").unwrap();
+    git(&repo, &["commit", "-q", "-am", "main"]);
+    let base = repo.parent().unwrap();
+    let other = base.join("other");
+    std::fs::create_dir(&other).unwrap();
+    git(&other, &["init", "-q", "-b", "main"]);
+
+    let (window, this) = open(cx, base.to_path_buf());
+    let file = repo.join("a.txt");
+    cx.update_window(window.into(), |_, window, cx| {
+        this.update(cx, |p, cx| {
+            p.open_file(file.clone(), Some(repo.clone()), window, cx)
+        });
+    })
+    .unwrap();
+    settle(cx, Some(window), |cx| {
+        this.read_with(cx, |p, cx| {
+            p.documents
+                .first()
+                .is_some_and(|doc| doc.editor.read(cx).text() == "main\n")
+        })
+    });
+    let (home, away) = this.read_with(cx, |p, _| {
+        (
+            p.groups
+                .iter()
+                .find(|g| g.repo.worktree == repo)
+                .unwrap()
+                .repo
+                .id
+                .clone(),
+            p.groups
+                .iter()
+                .find(|g| g.repo.worktree == other)
+                .unwrap()
+                .repo
+                .id
+                .clone(),
+        )
+    });
+
+    // The merge happens outside ZJ; reloading puts the markers into the buffer.
+    let merge = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["merge", "-q", "feature"])
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(!merge.status.success(), "the external merge must conflict");
+    let marker_text = std::fs::read_to_string(&file).unwrap();
+    assert!(marker_text.contains("<<<<<<<"));
+    let id = this.read_with(cx, |p, _| p.documents[0].id);
+    cx.update_window(window.into(), |_, window, cx| {
+        this.update(cx, |p, cx| p.reload_from_disk(id, window, cx));
+    })
+    .unwrap();
+    settle(cx, Some(window), |cx| {
+        this.read_with(cx, |p, cx| {
+            p.documents[0].editor.read(cx).text() == marker_text.as_str()
+                && p.documents[0].conflicts_found() == Some(1)
+        })
+    });
+
+    // A version whose conflict scan has not run yet: a status refresh is what would re-scan it.
+    this.update(cx, |p, _| p.documents[0].version += 1);
+    this.read_with(cx, |p, _| {
+        assert_eq!(p.documents[0].conflicts_found(), None)
+    });
+
+    let generation = cx
+        .update_window(window.into(), |_, window, cx| {
+            this.update(cx, |p, cx| {
+                p.refresh_repos(Some(HashSet::from([away])), false, window, cx);
+                p.generation
+            })
+        })
+        .unwrap();
+    settle(cx, Some(window), |cx| {
+        this.read_with(cx, |p, _| p.generation == generation && !p.loading)
+    });
+    this.read_with(cx, |p, _| {
+        assert_eq!(
+            p.documents[0].conflicts_found(),
+            None,
+            "another repository's status re-scanned the open buffer"
+        );
+    });
+
+    let generation = cx
+        .update_window(window.into(), |_, window, cx| {
+            this.update(cx, |p, cx| {
+                p.refresh_repos(Some(HashSet::from([home])), false, window, cx);
+                p.generation
+            })
+        })
+        .unwrap();
+    settle(cx, Some(window), |cx| {
+        this.read_with(cx, |p, _| {
+            p.generation == generation && !p.loading && p.documents[0].conflicts_found() == Some(1)
+        })
+    });
+    let _ = std::fs::remove_dir_all(base);
+}
+
 #[gpui_kit::test]
 fn external_remote_refs_refresh_without_waiting_for_the_path_index(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

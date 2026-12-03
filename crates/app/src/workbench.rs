@@ -2276,9 +2276,14 @@ impl Workbench {
                                             group.remote_error = None;
                                         }
                                         group.outgoing = outgoing;
+                                        // Blame and the graph check their own repository and
+                                        // leave others idle; a status can only create or clear
+                                        // conflicts in this repository's open buffers.
                                         this.refresh_blame(&id, cx);
                                         this.graph_follow_head(&id, window, cx);
-                                        this.scan_conflicts(cx);
+                                        if this.has_open_documents_in(&id) {
+                                            this.scan_conflicts(cx);
+                                        }
                                     }
                                 }
                                 Event::RemoteChecked(id, error) => {
@@ -2345,6 +2350,18 @@ impl Workbench {
             }
         }));
         cx.notify();
+    }
+
+    /// Whether a status update for `repo` can matter to merge conflicts: only buffers in that
+    /// repository can gain or lose markers. A scan is global by design, so this keeps a full
+    /// refresh from re-scanning every open buffer once per repository.
+    fn has_open_documents_in(&self, repo: &RepoId) -> bool {
+        let Some(group) = self.groups.iter().find(|g| &g.repo.id == repo) else {
+            return false;
+        };
+        self.documents
+            .iter()
+            .any(|doc| !doc.untitled && doc.path.starts_with(&group.repo.worktree))
     }
 
     fn rebuild_rows(&mut self) {
