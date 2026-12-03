@@ -1180,6 +1180,7 @@ impl Workbench {
                                     ),
                                 };
                                 line_row(
+                                    &doc,
                                     &paint,
                                     if display.quiet { Fill::Plain } else { fill },
                                     &numbers,
@@ -1334,7 +1335,7 @@ fn pair_cell(
 ) -> (Div, Option<TextLayout>) {
     let side = if modified { &doc.new } else { &doc.old };
     match line {
-        None => line_row(paint, Fill::Filler, &[None], None, selected),
+        None => line_row(doc, paint, Fill::Filler, &[None], None, selected),
         Some(index) => {
             let fill = match (kind, modified) {
                 (RowKind::Same, _) => Fill::Plain,
@@ -1343,6 +1344,7 @@ fn pair_cell(
             };
             let number = side.lines[index as usize].number;
             line_row(
+                doc,
                 paint,
                 fill,
                 &[Some(number)],
@@ -1354,6 +1356,7 @@ fn pair_cell(
 }
 
 fn line_row(
+    doc: &DiffDoc,
     paint: &Paint,
     fill: Fill,
     numbers: &[Option<u32>],
@@ -1368,7 +1371,7 @@ fn line_row(
         let runs = side.lines[index]
             .runs
             .iter()
-            .cloned()
+            .map(|run| (run.start as usize..run.end as usize, doc.run_style(*run)))
             .map(|(range, mut style)| {
                 if matches!(fill, Fill::Plain) {
                     style.background_color = None;

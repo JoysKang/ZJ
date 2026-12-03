@@ -9,6 +9,7 @@ use gpui_kit::{
     HighlightStyle,
     component::highlighter::{HighlightTheme, SyntaxHighlighter},
 };
+use std::collections::HashMap;
 use std::ops::Range;
 
 type SyntaxRuns = Vec<(Range<usize>, HighlightStyle)>;
@@ -31,13 +32,23 @@ pub enum LineKind {
     Added,
 }
 
+/// One final, non-overlapping style run of a line: a byte range relative to the line start and
+/// an index into [`DiffDoc::styles`]. Twelve bytes instead of a range plus a full
+/// [`HighlightStyle`] (~128 bytes); a diff stores tens of thousands of runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub start: u32,
+    pub end: u32,
+    pub style: u32,
+}
+
 /// One line of one side: its text range and the final, non-overlapping style runs.
 #[derive(Debug, Default)]
 pub struct Line {
     pub number: u32,
     pub text: Range<usize>,
     /// Ranges relative to the line start; `background_color` marks char-level changes.
-    pub runs: Vec<(Range<usize>, HighlightStyle)>,
+    pub runs: Vec<Run>,
 }
 
 #[derive(Debug, Default)]
@@ -82,6 +93,8 @@ pub struct InlineRow {
 pub struct DiffDoc {
     pub old: Side,
     pub new: Side,
+    /// Distinct styles referenced by both sides' runs, in first-use order.
+    pub styles: Vec<HighlightStyle>,
     pub rows: Vec<PairRow>,
     pub inline: Vec<InlineRow>,
     /// First row of every change block, for previous / next change navigation.
@@ -211,6 +224,11 @@ impl DiffDoc {
         result
     }
 
+    /// Resolves a run's interned style for drawing.
+    pub fn run_style(&self, run: Run) -> HighlightStyle {
+        self.styles[run.style as usize]
+    }
+
     /// Literal UTF-8 search, shared by both layouts; a result retains side and line identity.
     pub fn find_lines(&self, query: &str, limit: usize) -> Vec<(bool, u32, Range<usize>)> {
         if query.is_empty() || limit == 0 {
@@ -243,6 +261,25 @@ fn expand_tabs(line: &str, out: &mut String) {
         out.push_str(&line.replace('\t', TAB));
     } else {
         out.push_str(line);
+    }
+}
+
+/// Deduplicates the styles of a document's runs into short indexes.
+#[derive(Default)]
+struct StyleTable {
+    styles: Vec<HighlightStyle>,
+    index: HashMap<HighlightStyle, u32>,
+}
+
+impl StyleTable {
+    fn intern(&mut self, style: HighlightStyle) -> u32 {
+        if let Some(&index) = self.index.get(&style) {
+            return index;
+        }
+        let index = self.styles.len() as u32;
+        self.styles.push(style);
+        self.index.insert(style, index);
+        index
     }
 }
 
@@ -456,13 +493,22 @@ impl DiffDoc {
                 }
             }
         }
-        assign_runs(&mut self.old, old_syntax, &old_changes, colors.removed_text);
+        let mut table = StyleTable::default();
+        assign_runs(
+            &mut self.old,
+            old_syntax,
+            &old_changes,
+            colors.removed_text,
+            &mut table,
+        );
         assign_runs(
             &mut self.new,
             new_syntax,
             &new_changes,
             colors.inserted_text,
+            &mut table,
         );
+        self.styles = table.styles;
     }
 }
 
@@ -677,6 +723,7 @@ fn assign_runs(
     syntax: Option<Vec<(Range<usize>, HighlightStyle)>>,
     changes: &[Vec<Range<usize>>],
     background: gpui_kit::Hsla,
+    styles: &mut StyleTable,
 ) {
     let syntax = syntax.unwrap_or_default();
     let mut cursor = 0;
@@ -699,7 +746,7 @@ fn assign_runs(
             }
             i += 1;
         }
-        line.runs = overlay(&spans, &changes[index], len, background);
+        line.runs = overlay(&spans, &changes[index], len, background, styles);
     }
 }
 
@@ -709,9 +756,18 @@ fn overlay(
     changes: &[Range<usize>],
     len: usize,
     background: gpui_kit::Hsla,
-) -> Vec<(Range<usize>, HighlightStyle)> {
+    styles: &mut StyleTable,
+) -> Vec<Run> {
+    let run = |range: Range<usize>, style: HighlightStyle, styles: &mut StyleTable| Run {
+        start: range.start as u32,
+        end: range.end as u32,
+        style: styles.intern(style),
+    };
     if changes.is_empty() {
-        return syntax.to_vec();
+        return syntax
+            .iter()
+            .map(|(range, style)| run(range.clone(), *style, styles))
+            .collect();
     }
     let mut cuts = vec![0, len];
     for (range, _) in syntax {
@@ -740,7 +796,7 @@ fn overlay(
             style.background_color = Some(background);
         }
         if style != HighlightStyle::default() {
-            runs.push((start..end, style));
+            runs.push(run(start..end, style, styles));
         }
     }
     runs
@@ -880,6 +936,70 @@ mod tests {
 
     const PATCH: &str = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,4 +1,5 @@\n fn main() {\n-    let x = 1;\n+    let x = 2;\n+    let y = x;\n }\n\tdone\n\\ No newline at end of file\n";
 
+    fn hsla(h: f32, s: f32, l: f32) -> gpui_kit::Hsla {
+        gpui_kit::Hsla { h, s, l, a: 1.0 }
+    }
+
+    fn style(color: gpui_kit::Hsla, background: Option<gpui_kit::Hsla>) -> HighlightStyle {
+        HighlightStyle {
+            color: Some(color),
+            background_color: background,
+            ..Default::default()
+        }
+    }
+
+    /// The runs of one line as the renderer resolves them.
+    fn resolved(
+        doc: &DiffDoc,
+        modified: bool,
+        index: usize,
+    ) -> Vec<(Range<usize>, HighlightStyle)> {
+        let side = if modified { &doc.new } else { &doc.old };
+        side.lines[index]
+            .runs
+            .iter()
+            .map(|run| (run.start as usize..run.end as usize, doc.run_style(*run)))
+            .collect()
+    }
+
+    /// Locks the compact-run conversion against the styles the old per-run representation held.
+    #[test]
+    fn compact_runs_resolve_to_the_previous_styles() {
+        let doc = DiffDoc::parse(
+            PATCH,
+            Some("rust"),
+            &HighlightTheme::default_dark(),
+            colors(),
+        )
+        .unwrap();
+        let function = hsla(0.6036036, 0.8604652, 0.74705887);
+        let plain = hsla(0.6197917, 0.72727275, 0.827451);
+        let number = hsla(0.12908497, 1.0, 0.4);
+        assert_eq!(
+            resolved(&doc, false, 0),
+            vec![(0..2, style(function, None)), (3..7, style(plain, None))]
+        );
+        assert_eq!(
+            resolved(&doc, false, 1),
+            vec![
+                (4..7, style(function, None)),
+                (12..13, style(number, Some(hsla(0.0, 1.0, 0.5)))),
+            ]
+        );
+        assert_eq!(
+            resolved(&doc, true, 1),
+            vec![
+                (4..7, style(function, None)),
+                (12..13, style(number, Some(hsla(0.33333334, 1.0, 0.25)))),
+            ]
+        );
+        assert_eq!(resolved(&doc, true, 2), vec![(4..7, style(function, None))]);
+        assert!(resolved(&doc, false, 2).is_empty());
+        // Four distinct styles across nine runs; the table stores each once.
+        assert_eq!(doc.styles.len(), 4);
+        assert_eq!(std::mem::size_of::<Run>(), 12);
+    }
+
     #[test]
     fn rebuilds_both_files_and_aligns_rows() {
         let theme = HighlightTheme::default_dark();
@@ -911,8 +1031,8 @@ mod tests {
         let changed: Vec<_> = doc.new.lines[1]
             .runs
             .iter()
-            .filter(|(_, style)| style.background_color.is_some())
-            .map(|(range, _)| &doc.new.line_text(1)[range.clone()])
+            .filter(|run| doc.run_style(**run).background_color.is_some())
+            .map(|run| &doc.new.line_text(1)[run.start as usize..run.end as usize])
             .collect();
         assert_eq!(changed, ["2"]);
     }
@@ -952,8 +1072,8 @@ mod tests {
         let changed: Vec<_> = doc.new.lines[1]
             .runs
             .iter()
-            .filter(|(_, style)| style.background_color.is_some())
-            .map(|(range, _)| &doc.new.line_text(1)[range.clone()])
+            .filter(|run| doc.run_style(**run).background_color.is_some())
+            .map(|run| &doc.new.line_text(1)[run.start as usize..run.end as usize])
             .collect();
         assert_eq!(changed, [", {} total", ", total"]);
     }

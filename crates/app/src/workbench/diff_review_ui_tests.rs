@@ -17,14 +17,22 @@ async fn diff_selection_partial_first_row_does_not_highlight_unselected_prefix(
             metrics: theme::diff_metrics(Theme::global(cx).mono_font_size),
             width: theme::DIFF_GUTTER,
         };
+        let doc = DiffDoc::default();
         for range in [2..usize::MAX, 2..6] {
-            let (mut row, _) = line_row(&paint, Fill::Plain, &[Some(1)], None, Some(range));
+            let (mut row, _) = line_row(&doc, &paint, Fill::Plain, &[Some(1)], None, Some(range));
             assert!(
                 row.style().background.is_none(),
                 "partial text selection must not fill the whole row"
             );
         }
-        let (mut row, _) = line_row(&paint, Fill::Plain, &[Some(1)], None, Some(0..usize::MAX));
+        let (mut row, _) = line_row(
+            &doc,
+            &paint,
+            Fill::Plain,
+            &[Some(1)],
+            None,
+            Some(0..usize::MAX),
+        );
         assert!(row.style().background.is_some());
     })
     .unwrap();
