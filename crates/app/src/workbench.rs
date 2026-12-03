@@ -59,6 +59,9 @@ pub use edit_commands::{
 #[path = "workbench/edit_commands_ui_tests.rs"]
 mod edit_commands_ui_tests;
 mod editor_area;
+#[cfg(test)]
+#[path = "workbench/editor_area_ui_tests.rs"]
+mod editor_area_ui_tests;
 mod explorer_ops;
 #[cfg(test)]
 #[path = "workbench/explorer_ui_tests.rs"]
@@ -223,7 +226,7 @@ impl Sidebar {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Pane {
     Welcome,
     Document(DocumentId),

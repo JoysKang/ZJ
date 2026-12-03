@@ -19,7 +19,7 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use std::{cell::Cell, path::Path, rc::Rc};
+use std::{cell::Cell, collections::HashMap, path::Path, rc::Rc};
 
 #[derive(Default)]
 pub(super) struct Tabs {
@@ -31,7 +31,7 @@ pub(super) struct Tabs {
     pub(super) order: Vec<TabKey>,
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(super) enum TabKey {
     File(std::path::PathBuf),
     Pane(Pane),
@@ -482,13 +482,20 @@ impl Workbench {
                 .map_or(usize::MAX, |doc| self.tab_rank(&doc.path)),
             _ => usize::MAX,
         };
-        specs.sort_by_key(rank);
+        // One pass over the saved order, then a single stable sort: the saved position comes
+        // first and the restored rank only breaks ties between unplaced tabs.
+        let mut positions = HashMap::with_capacity(self.tabs.order.len());
+        for (position, key) in self.tabs.order.iter().enumerate() {
+            positions.entry(key.clone()).or_insert(position);
+        }
         specs.sort_by_key(|spec| {
-            self.tabs
-                .order
-                .iter()
-                .position(|key| *key == spec.identity())
-                .unwrap_or(usize::MAX)
+            (
+                positions
+                    .get(&spec.identity())
+                    .copied()
+                    .unwrap_or(usize::MAX),
+                rank(spec),
+            )
         });
         specs
     }
