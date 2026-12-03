@@ -30,7 +30,9 @@ and its debug-only screenshot configuration alongside ZJ's shared atlas and draw
   - the `ZJ_GPU_LOWMEM` env toggle;
   - the drawable count;
   - when the path textures need (re)allocating and when they have been idle long enough to free;
-  - what to release when a window is hidden.
+  - what to release when a window is hidden, and when an occluded window's last presented frame
+    goes (one one-shot check after `OCCLUSION_CONTENTS_IDLE`, with a token that a visibility
+    change invalidates).
 - `src/zj_key_latency.rs` (new): bounded, per-renderer timestamps, enabled only by
   `ZJ_LATENCY_LOG=1`. The macOS window records deduplicated native keyDown before IME / GPUI
   dispatch. Both on-screen Metal paths drain them immediately after `commit()` returns,
@@ -47,8 +49,11 @@ and its debug-only screenshot configuration alongside ZJ's shared atlas and draw
     without paths.
   - `zj_release_surfaces` / `zj_restore_surfaces`: while the window can't be seen, the layer is
     shrunk to 1 × 1, which drops the pooled drawables, and the path textures are freed. When the
-    window is minimized or the app is hidden, the layer's contents are cleared as well. Nothing
-    is drawn while released.
+    window is minimized or the app is hidden, `zj_replace_layer` builds a fresh 1 × 1 layer that
+    the window installs on its view; the old layer and its window-sized contents go with it.
+    (Clearing `contents` instead leaves this macOS unable to present later drawables — the
+    restored window stays black.) A window that stays merely occluded keeps its last frame for
+    30 s; after that the same layer replacement drops it. Nothing is drawn while released.
   - `zj_trim_idle`: a visible window that has not drawn for 3 s resizes its layer away and
     back, which empties the drawable pool (the presented frame stays in the layer's contents),
     and frees the path textures (their own 10 s check only runs when a frame is drawn).
@@ -143,7 +148,11 @@ and its debug-only screenshot configuration alongside ZJ's shared atlas and draw
 - `src/window.rs`:
   - `windowDidChangeOcclusionState` calls `zj_release_surfaces` when the window stops being
     visible. It passes `Hidden::Gone` when the window is miniaturized or `NSApp.isHidden`, and
-    `Occluded` otherwise.
+    `Occluded` otherwise. For an occluded window it also arms one `dispatch_after` on the main
+    queue for `OCCLUSION_CONTENTS_IDLE` (30 s); if the window is still occluded then, the last
+    frame is dropped through the same layer replacement. Every visibility change bumps a
+    generation, so a check armed before a visible→hidden flip does nothing, and the handler runs
+    only once per occluded period.
   - `step` (the display-link tick) calls `zj_trim_idle` after the frame callback, and once the
     window is idle (its spare drawable given back, no forced present pending) stops the display
     link.
@@ -169,7 +178,8 @@ and its debug-only screenshot configuration alongside ZJ's shared atlas and draw
 
 `ZJ_GPU_LOWMEM=0` switches all of this off at startup, for A/B measurements. `ZJ_FRAME_LOG=1` logs
 every presented frame and every display-link stop / wake (`event=frame`, `event=display_link`),
-to find what wakes an idle window.
+plus each surface release / restore and the late occlusion drop (`event=surfaces`,
+`event=occlusion`), to find what wakes an idle window.
 
 ## Checking on Linux
 
