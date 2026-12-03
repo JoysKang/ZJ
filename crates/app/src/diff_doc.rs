@@ -399,6 +399,7 @@ impl DiffDoc {
         };
         doc.layout();
         doc.style(language, theme, colors);
+        doc.compact();
         Some(doc)
     }
 
@@ -509,6 +510,22 @@ impl DiffDoc {
             &mut table,
         );
         self.styles = table.styles;
+    }
+
+    /// Releases build-time spare capacity; the document is immutable once parsing finishes.
+    fn compact(&mut self) {
+        for side in [&mut self.old, &mut self.new] {
+            side.text.shrink_to_fit();
+            side.lines.shrink_to_fit();
+            for line in &mut side.lines {
+                line.runs.shrink_to_fit();
+            }
+        }
+        self.rows.shrink_to_fit();
+        self.inline.shrink_to_fit();
+        self.changes.shrink_to_fit();
+        self.inline_changes.shrink_to_fit();
+        self.styles.shrink_to_fit();
     }
 }
 
