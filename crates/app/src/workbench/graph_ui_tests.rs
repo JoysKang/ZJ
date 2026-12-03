@@ -316,6 +316,14 @@ async fn the_graph_shows_lanes_refs_details_and_diffs(cx: &mut TestAppContext) {
             max = theme::GRAPH_DETAILS_MAX
         );
         assert!(details.size.height > theme::SECTION_HEIGHT);
+        // The content is laid out in full, not squeezed to a sliver under the header.
+        let file = window.find(("graph-file", 0usize)).bounds();
+        assert!(
+            file.size.height == theme::ROW_HEIGHT
+                && file.origin.y >= details.origin.y
+                && file.bottom() <= details.bottom(),
+            "the changed file row is clipped: {file:?} in {details:?}"
+        );
     })
     .unwrap();
 

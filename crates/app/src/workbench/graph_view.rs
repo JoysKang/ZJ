@@ -1424,7 +1424,9 @@ impl Workbench {
                     ),
             )
             .children(tags_row)
-            .child(div().flex_1().min_h_0().child(body))
+            // Content height, not a zero flex basis: the panel shrinks to fit the body and
+            // only scrolls it once `GRAPH_DETAILS_MAX` is reached.
+            .child(v_flex().min_h_0().flex_shrink(1.).child(body))
             .map(|details| {
                 #[cfg(test)]
                 let details = {
@@ -1663,7 +1665,9 @@ impl Workbench {
         let shown = details.files.iter().take(FILES_MAX).count();
         v_flex()
             .id("graph-details-body")
-            .size_full()
+            .w_full()
+            .min_h_0()
+            .flex_shrink(1.)
             .overflow_y_scroll()
             .p_3()
             .gap_2()
@@ -1723,6 +1727,14 @@ impl Workbench {
         );
         h_flex()
             .id(("graph-file", index))
+            .map(|row| {
+                #[cfg(test)]
+                let row = {
+                    use gpui_kit::test::TestSupportExt;
+                    row.test_support()
+                };
+                row
+            })
             .w_full()
             .h(theme::ROW_HEIGHT)
             .gap_1()
