@@ -35,6 +35,10 @@ const MAX_HISTORY: usize = 50;
 /// checking this often, rather than answering "nothing".
 pub(super) const INDEX_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 pub(super) const INDEX_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+/// A window left inactive this long releases its workspace symbol index (a few MB); the next
+/// jump builds it again in the background, as on first use. One-shot, only while it exists.
+pub(super) const SYMBOL_INDEX_IDLE_RELEASE: std::time::Duration =
+    std::time::Duration::from_secs(30 * 60);
 const URI_PREFIX: &str = "zj-nav:";
 
 gpui_kit::actions!(
@@ -595,6 +599,51 @@ impl Workbench {
                 this.after_symbol_task(cx);
             });
         }));
+    }
+
+    /// The window lost focus: if it stays inactive, free the workspace symbol index's memory.
+    /// Replaced on every deactivation, so only the last one counts; one-shot, no repeat.
+    pub(super) fn schedule_symbol_index_release(&mut self, cx: &mut Context<Self>) {
+        if self.nav.symbols.is_none()
+            && self.nav.symbols_task.is_none()
+            && !self.nav.symbols_requested
+        {
+            return;
+        }
+        self.nav.symbols_release_generation += 1;
+        let generation = self.nav.symbols_release_generation;
+        self.nav.symbols_release_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(SYMBOL_INDEX_IDLE_RELEASE)
+                .await;
+            let _ = this.update(cx, |this, _| {
+                if this.nav.symbols_release_generation != generation {
+                    return;
+                }
+                this.nav.symbols_release_task = None;
+                this.release_symbol_index();
+            });
+        }));
+    }
+
+    /// The window is in front again: a release scheduled while it was away no longer applies.
+    pub(super) fn cancel_symbol_index_release(&mut self) {
+        self.nav.symbols_release_generation += 1;
+        self.nav.symbols_release_task = None;
+    }
+
+    /// Drops the workspace symbol index and cancels a build or update in flight. The next
+    /// request goes through the same first-use path ([`Self::symbol_index`]).
+    pub(super) fn release_symbol_index(&mut self) {
+        self.nav.symbols_cancel.store(true, Ordering::Relaxed);
+        self.nav.symbols_cancel = Arc::new(AtomicBool::new(false));
+        self.nav.symbols_task = None;
+        self.nav.symbols = None;
+        self.nav.symbols_requested = false;
+        self.nav.symbols_rebuild = false;
+        self.nav.symbols_pending.clear();
+        symbol_index::release_free_memory();
+        eprintln!("event=symbol_index_released");
     }
 
     fn follow_targets(&mut self, generation: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -1180,6 +1229,10 @@ pub(super) struct NavState {
     /// The file list changed during a build or update: build again once it is done (restarting
     /// it instead could keep a busy workspace from ever getting an index).
     pub(super) symbols_rebuild: bool,
+    /// The one-shot timer that frees the index of a window that stayed inactive, and the
+    /// generation of the deactivation that scheduled it (reactivation bumps it).
+    pub(super) symbols_release_task: Option<Task<()>>,
+    pub(super) symbols_release_generation: u64,
     pub(super) generation: u64,
     pub(super) targets: (u64, Vec<Target>),
     pub(super) back: Vec<NavPoint>,

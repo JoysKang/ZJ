@@ -101,6 +101,9 @@ mod feature_actions;
 mod feature_ui_tests;
 mod image_view;
 pub mod navigation;
+#[cfg(test)]
+#[path = "workbench/navigation_ui_tests.rs"]
+mod navigation_ui_tests;
 mod quick_open;
 pub(crate) mod recovery;
 #[cfg(test)]
@@ -666,6 +669,7 @@ impl Workbench {
             this.input_area_activation(window, cx);
             if window.is_window_active() {
                 // Files opened from outside the workspace are not watched: look on activation.
+                this.cancel_symbol_index_release();
                 this.check_disk(None, window, cx);
                 if this.root.is_some() {
                     this.refresh_on_activation(window, cx);
@@ -673,6 +677,7 @@ impl Workbench {
                 }
             } else {
                 this.auto_save_on_focus_change(None, window, cx);
+                this.schedule_symbol_index_release(cx);
             }
         });
         crate::session::remember(window, root.as_deref(), true, cx);
@@ -821,6 +826,8 @@ impl Workbench {
                 symbols_requested: false,
                 symbols_pending: Default::default(),
                 symbols_rebuild: false,
+                symbols_release_task: None,
+                symbols_release_generation: 0,
                 generation: 0,
                 targets: (0, Vec::new()),
                 back: Vec::new(),
