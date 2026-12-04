@@ -62,6 +62,20 @@ struct Subscriber {
 struct Subscribers {
     next_id: u64,
     entries: HashMap<u64, Subscriber>,
+    /// Headless UI tests: events still land in `pending`, but the wakeup is left to
+    /// [`WatchService::wake_pending`], called from the test thread. A wakeup sent from the
+    /// FSEvents or discovery thread would wake a task off the deterministic GPUI test
+    /// scheduler's thread and fail the test as nondeterministic.
+    manual_wakeups: bool,
+}
+
+impl Subscriber {
+    fn wake(&self, subscribers: &Subscribers) {
+        if !subscribers.manual_wakeups {
+            // Full means a wakeup is already pending; the merged notice is never lost.
+            let _ = self.sender.try_send(());
+        }
+    }
 }
 
 impl Subscribers {
@@ -108,8 +122,7 @@ impl Subscribers {
             },
         };
         subscriber.pending.lock().unwrap().merge(notice);
-        // Full means a wakeup is already pending; the merged notice is never lost.
-        let _ = subscriber.sender.try_send(());
+        subscriber.wake(self);
     }
 
     fn invalidate(&self, id: u64) {
@@ -179,6 +192,26 @@ fn error(error: notify::Error) -> io::Error {
 }
 
 impl WatchService {
+    /// Real native streams whose wakeups the caller delivers (see `Subscribers::manual_wakeups`).
+    #[cfg(test)]
+    pub(crate) fn manual_wakeups() -> Self {
+        let service = Self::default();
+        service.0.subscribers.lock().unwrap().manual_wakeups = true;
+        service
+    }
+
+    /// Wakes every subscription with a pending notice, from the calling thread.
+    #[cfg(test)]
+    pub(crate) fn wake_pending(&self) {
+        let subscribers = self.0.subscribers.lock().unwrap();
+        for subscriber in subscribers.entries.values() {
+            let pending = subscriber.pending.lock().unwrap();
+            if pending.changed || pending.overflow || pending.error.is_some() {
+                let _ = subscriber.sender.try_send(());
+            }
+        }
+    }
+
     pub fn subscribe(&self, root: &Path) -> io::Result<Arc<Subscription>> {
         let root = std::fs::canonicalize(root)?;
         let (sender, receiver) = async_channel::bounded(1);
@@ -306,7 +339,7 @@ impl Subscription {
             pending.changed = true;
             pending.overflow = true;
             drop(pending);
-            let _ = subscriber.sender.try_send(());
+            subscriber.wake(&subscribers);
         }
         Ok(())
     }
@@ -532,6 +565,48 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         drop(first);
+        fs::remove_dir_all(temp).unwrap();
+    }
+
+    /// UI tests: a real event reaches `pending`, but only the caller's `wake_pending` sends the
+    /// wakeup. A send from the FSEvents or discovery thread made GPUI tests nondeterministic.
+    #[test]
+    fn manual_wakeups_leave_the_wakeup_to_the_caller() {
+        let temp = std::env::temp_dir().join(format!("zj-watch-manual-{}", std::process::id()));
+        fs::create_dir(&temp).unwrap();
+        let temp = fs::canonicalize(temp).unwrap();
+        let root = temp.join("root");
+        let metadata = temp.join("metadata");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&metadata).unwrap();
+        let service = WatchService::manual_wakeups();
+        let subscription = service.subscribe(&root).unwrap();
+        // Discovery registers repositories from its own thread; on macOS that queues a recheck.
+        let registering = subscription.clone();
+        let repo = Repository {
+            id: RepoId(metadata.clone()),
+            common_dir: metadata.clone(),
+            worktree: root.clone(),
+        };
+        thread::spawn(move || registering.add_repository(&repo).unwrap())
+            .join()
+            .unwrap();
+        thread::sleep(Duration::from_millis(300));
+        subscription.pending.lock().unwrap().changed = false;
+        fs::write(root.join("changed.txt"), "x\n").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !subscription.pending.lock().unwrap().changed {
+            assert!(Instant::now() < deadline, "the event never arrived");
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            subscription.receiver.is_empty(),
+            "woken from another thread"
+        );
+        service.wake_pending();
+        assert_eq!(subscription.receiver.len(), 1);
+        assert!(subscription.take_pending().changed);
+        drop(subscription);
         fs::remove_dir_all(temp).unwrap();
     }
 
