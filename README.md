@@ -14,8 +14,8 @@ ZJ 是自用、小巧、低资源的 Rust 原生项目查看与 Diff 工具，�
 
 > **注意：发布包没有 Apple 公证。** 项目没有 Apple Developer ID 证书，Releases 里的 `ZJ.app` 只做了 ad-hoc 签名。从浏览器下载后，macOS 会提示「ZJ 已损坏，无法打开」或「无法验证开发者」。这是 Gatekeeper 拦截了带隔离标记的未公证应用，不是文件损坏。
 
-1. 从 [Releases](https://github.com/JoysKang/ZJ/releases) 下载 `ZJ-<版本>-macos-arm64.zip`，可以用同名 `.sha256` 文件核对：`shasum -a 256 -c ZJ-<版本>-macos-arm64.zip.sha256`。
-2. 解压后把 `ZJ.app` 拖进「应用程序」。
+1. 从 [Releases](https://github.com/JoysKang/ZJ/releases) 下载 `ZJ-<版本>-macos-arm64.dmg`（不是页面底部 GitHub 自动附带的 Source code 压缩包），可以用同名 `.sha256` 文件核对：`shasum -a 256 -c ZJ-<版本>-macos-arm64.dmg.sha256`。
+2. 双击打开 DMG，把 `ZJ` 拖到旁边的「Applications」。
 3. 首次打开前在终端移除隔离标记：
 
    ```sh
@@ -59,7 +59,7 @@ python3 tools/check_git_deadlines.py
 
 `python3 tools/fixtures.py /tmp/zj-fixture-f` 生成三个临时工作区，用于手动试用；目标路径必须尚不存在。
 
-**打包与发布**：`tools/package.sh` 用 `dist` profile 生成 `target/ZJ.app`，`ZJ_VERSION` 设置包内版本号（默认 `0.1.0`）。推送 `v*` 标签（如 `git tag v0.2.0 && git push origin v0.2.0`）会触发 `.github/workflows/release.yml`，在 GitHub 上打包并发布到 Releases；在 Actions 页面手动运行只上传构建产物，不发布。
+**打包与发布**：`tools/package.sh` 用 `dist` profile 生成 `target/ZJ.app`，`ZJ_VERSION` 设置包内版本号（默认 `0.1.0`）。推送 `v*` 标签（如 `git tag v0.2.0 && git push origin v0.2.0`）会触发 `.github/workflows/release.yml`，在 GitHub 上打包成 DMG 并发布到 Releases。已经推送过的标签可以在 Actions 页面手动运行 Release，填入标签名补发。
 
 **图标**：矢量源是 `crates/app/assets/app-icon/zj.svg`。改动后运行 `node tools/generate_app_icon.cjs`（需要 sharp）重建 iconset 和 `zj.icns`。
 
