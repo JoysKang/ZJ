@@ -2,6 +2,8 @@
 set -eu
 project_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$project_root"
+# CFBundleShortVersionString; the release workflow passes the tag without its leading "v".
+version="${ZJ_VERSION:-0.1.0}"
 export CARGO_HOME="${CARGO_HOME:-$project_root/target/cargo-home}"
 cargo build --profile dist --locked
 bundle="$project_root/target/ZJ.app"
@@ -17,7 +19,7 @@ else
   cp crates/app/assets/app-icon/zj.icns "$bundle/Contents/Resources/zj.icns"
 fi
 rm -f "$bundle/Contents/Resources/bamboo.icns"
-cat > "$bundle/Contents/Info.plist" <<'PLIST'
+cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -27,7 +29,7 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
 <key>CFBundleDisplayName</key><string>ZJ</string>
 <key>CFBundleIconFile</key><string>zj.icns</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleShortVersionString</key><string>${version}</string>
 <key>NSHighResolutionCapable</key><true/>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 </dict></plist>
