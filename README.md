@@ -39,7 +39,23 @@ python3 tools/fixtures.py /tmp/zj-fixture-f
 
 夹具路径必须尚不存在。脚本拒绝覆盖旧目录，不访问真实仓库，不推送，也不联网。
 
-本地 `.app` 原型包由 `tools/package.sh` 用 `dist` profile 生成，位置为 `target/ZJ.app`。这是本机开发用的应用包，未签名公证，也不是 v0.1 发布产物。
+本地 `.app` 原型包由 `tools/package.sh` 用 `dist` profile 生成，位置为 `target/ZJ.app`；`ZJ_VERSION` 设置包内版本号，默认 `0.1.0`。
+
+推送 `v*` 标签（如 `git tag v0.2.0 && git push origin v0.2.0`）会触发 `.github/workflows/release.yml`：在 Apple Silicon runner 上运行同一脚本，ad-hoc 签名后把 `ZJ-<版本>-macos-arm64.zip` 和 SHA-256 发布到 GitHub Releases。在 Actions 页面手动运行只上传构建产物，不发布。
+
+## 下载安装
+
+> **注意：发布包没有 Apple 公证。** 项目没有 Apple Developer ID 证书，Releases 里的 `ZJ.app` 只做了 ad-hoc 签名。从浏览器下载后，macOS 会提示「ZJ 已损坏，无法打开」或「无法验证开发者」。这是 Gatekeeper 拦截了带隔离标记的未公证应用，不是文件损坏。
+
+1. 从 [Releases](https://github.com/JoysKang/ZJ/releases) 下载 `ZJ-<版本>-macos-arm64.zip`，可用同名 `.sha256` 文件核对：`shasum -a 256 -c ZJ-<版本>-macos-arm64.zip.sha256`。
+2. 解压后把 `ZJ.app` 拖进「应用程序」。
+3. 首次打开前在终端移除隔离标记：
+
+   ```sh
+   xattr -dr com.apple.quarantine /Applications/ZJ.app
+   ```
+
+只提供 Apple Silicon（arm64）版本，要求 macOS 14 或更高版本。
 
 应用图标为水墨“个”字竹叶加一枚朱红光标，矢量源在 `crates/app/assets/app-icon/zj.svg`（16 / 32 px 用简化版 `zj-small.svg`），多尺寸 PNG 在同目录的 `ZJ.iconset/`。打包时在 macOS 上用 `iconutil -c icns` 从 iconset 生成 `zj.icns`，没有 iconutil 时复制已提交的 `zj.icns`（由 `tools/make_icns.py` 用同一组 PNG 生成）。改了 SVG 后用 Node.js 与 sharp 运行 `node tools/generate_app_icon.cjs` 重建 iconset、icns 和 Dock 闪烁用的无光标帧，不增加应用运行时依赖。
 

@@ -1,0 +1,75 @@
+name: Release
+
+# 推送 v* 标签（如 v0.2.0）时打包 ZJ.app 并发布到 GitHub Releases；
+# 手动运行（Actions 页面的 Run workflow）只打包并上传为构建产物，不发布。
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    # macos-latest 是 Apple Silicon，产物只有 aarch64。
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: 版本号
+        id: meta
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.1.0"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "asset=ZJ-${version}-macos-arm64.zip" >> "$GITHUB_OUTPUT"
+      - name: 打包
+        env:
+          ZJ_VERSION: ${{ steps.meta.outputs.version }}
+        # 用 runner 的 CARGO_HOME，让 rust-cache 的依赖缓存生效（package.sh 默认放在 target/ 下）。
+        run: CARGO_HOME="$HOME/.cargo" tools/package.sh
+      # 没有 Developer ID 证书，只做 ad-hoc 签名，把 Info.plist 和资源封进签名。
+      - name: ad-hoc 签名
+        run: |
+          codesign --force --deep --sign - target/ZJ.app
+          codesign --verify --deep --strict target/ZJ.app
+      - name: 压缩
+        env:
+          ASSET: ${{ steps.meta.outputs.asset }}
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent target/ZJ.app "$ASSET"
+          shasum -a 256 "$ASSET" | tee "$ASSET.sha256"
+      - name: 上传构建产物
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.asset }}
+          path: |
+            ${{ steps.meta.outputs.asset }}
+            ${{ steps.meta.outputs.asset }}.sha256
+      - name: 发布 Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ steps.meta.outputs.asset }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" \
+              --title "ZJ $GITHUB_REF_NAME" --generate-notes \
+              --notes "未经 Apple 公证。下载解压后拖进「应用程序」，首次打开前在终端运行：xattr -dr com.apple.quarantine /Applications/ZJ.app"
+          fi
