@@ -1,17 +1,22 @@
 name: Release
 
-# 推送 v* 标签（如 v0.2.0）时打包 ZJ.app 并发布到 GitHub Releases；
-# 手动运行（Actions 页面的 Run workflow）只打包并上传为构建产物，不发布。
+# 推送 v* 标签（如 v0.2.0）时打包 ZJ.app，做成 DMG 发布到 GitHub Releases。
+# 已经推送过的标签可以在 Actions 页面手动运行（Run workflow），填入标签名补发。
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 要发布的已有标签，例如 v0.1.1
+        required: true
+        type: string
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -21,55 +26,73 @@ jobs:
   macos:
     # macos-latest 是 Apple Silicon，产物只有 aarch64。
     runs-on: macos-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: 版本号
+        run: |
+          case "$TAG" in
+            v[0-9]*) ;;
+            *) echo "::error::标签必须形如 v0.1.1，收到 ${TAG}"; exit 1 ;;
+          esac
+          version="${TAG#v}"
+          echo "VERSION=${version}" >> "$GITHUB_ENV"
+          echo "ASSET=ZJ-${version}-macos-arm64.dmg" >> "$GITHUB_ENV"
       - name: Toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - name: 版本号
-        id: meta
-        run: |
-          if [ "$GITHUB_REF_TYPE" = tag ]; then
-            version="${GITHUB_REF_NAME#v}"
-          else
-            version="0.1.0"
-          fi
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "asset=ZJ-${version}-macos-arm64.zip" >> "$GITHUB_OUTPUT"
-      - name: 打包
-        env:
-          ZJ_VERSION: ${{ steps.meta.outputs.version }}
+      - name: 打包 ZJ.app
         # 用 runner 的 CARGO_HOME，让 rust-cache 的依赖缓存生效（package.sh 默认放在 target/ 下）。
-        run: CARGO_HOME="$HOME/.cargo" tools/package.sh
+        # 旧标签里的 package.sh 可能不认 ZJ_VERSION，打包后再写一次版本号。
+        run: |
+          CARGO_HOME="$HOME/.cargo" ZJ_VERSION="$VERSION" tools/package.sh
+          plutil -replace CFBundleShortVersionString -string "$VERSION" target/ZJ.app/Contents/Info.plist
       # 没有 Developer ID 证书，只做 ad-hoc 签名，把 Info.plist 和资源封进签名。
       - name: ad-hoc 签名
         run: |
           codesign --force --deep --sign - target/ZJ.app
           codesign --verify --deep --strict target/ZJ.app
-      - name: 压缩
-        env:
-          ASSET: ${{ steps.meta.outputs.asset }}
+      - name: 制作 DMG
         run: |
-          ditto -c -k --sequesterRsrc --keepParent target/ZJ.app "$ASSET"
+          staging="$RUNNER_TEMP/dmg"
+          rm -rf "$staging" && mkdir -p "$staging"
+          ditto target/ZJ.app "$staging/ZJ.app"
+          ln -s /Applications "$staging/Applications"
+          # hosted runner 上 hdiutil 偶尔报 Resource busy，重试几次。
+          for attempt in 1 2 3; do
+            if hdiutil create -volname "ZJ ${VERSION}" -srcfolder "$staging" \
+                 -fs HFS+ -format UDZO -ov "$ASSET"; then
+              break
+            fi
+            [ "$attempt" = 3 ] && exit 1
+            sleep 5
+          done
+          hdiutil verify "$ASSET"
           shasum -a 256 "$ASSET" | tee "$ASSET.sha256"
-      - name: 上传构建产物
-        if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ steps.meta.outputs.asset }}
-          path: |
-            ${{ steps.meta.outputs.asset }}
-            ${{ steps.meta.outputs.asset }}.sha256
       - name: 发布 Release
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-          ASSET: ${{ steps.meta.outputs.asset }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" --clobber
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          ## 安装
+
+          1. 下载 \`${ASSET}\`，双击打开，把 ZJ 拖到「应用程序」。
+          2. **本包没有经过 Apple 公证**，只做了 ad-hoc 签名。直接打开时 macOS 会提示「ZJ 已损坏，无法打开」，这不是文件损坏。首次打开前在终端运行一次：
+
+             \`\`\`sh
+             xattr -dr com.apple.quarantine /Applications/ZJ.app
+             \`\`\`
+
+          只支持 Apple Silicon，要求 macOS 14 或更高。下方的 Source code 是 GitHub 自动附带的源码压缩包，不是应用。
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "$ASSET" "$ASSET.sha256" \
-              --title "ZJ $GITHUB_REF_NAME" --generate-notes \
-              --notes "未经 Apple 公证。下载解压后拖进「应用程序」，首次打开前在终端运行：xattr -dr com.apple.quarantine /Applications/ZJ.app"
+            gh release create "$TAG" "$ASSET" "$ASSET.sha256" \
+              --verify-tag --title "ZJ $TAG" \
+              --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
           fi
