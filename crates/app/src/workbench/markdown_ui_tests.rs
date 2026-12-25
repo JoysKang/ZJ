@@ -48,6 +48,288 @@ fn window_do(
     cx.run_until_parked();
 }
 
+fn outline_fixture(
+    cx: &mut TestAppContext,
+    name: &str,
+    text: &str,
+) -> (PathBuf, WindowHandle<Root>, Entity<Workbench>) {
+    cx.executor().allow_parking();
+    let root = std::env::temp_dir().join(format!("zj-outline-{}-{name}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let root = std::fs::canonicalize(root).unwrap();
+    let path = root.join("outline.md");
+    std::fs::write(&path, text).unwrap();
+    let (window, this) = open(cx, root.clone());
+    cx.update(|cx| {
+        cx.bind_keys([gpui_kit::KeyBinding::new(
+            "cmd-shift-o",
+            navigation::GoToSymbol,
+            Some("WorkspaceEditor"),
+        )])
+    });
+    window_do(cx, window, |window, cx| {
+        this.update(cx, |p, cx| {
+            p.open_file(path, Some(root.clone()), window, cx)
+        })
+    });
+    settle(cx, Some(window), |cx| {
+        this.read_with(cx, |p, _| {
+            p.active_preview()
+                .is_some_and(|(_, md)| !md.block_texts().is_empty())
+        })
+    });
+    (root, window, this)
+}
+
+fn outline_rows(cx: &mut TestAppContext, this: &Entity<Workbench>) -> Vec<(String, String)> {
+    this.read_with(cx, |p, _| {
+        let (items, filtered) = p.quick_open.as_ref().unwrap().items.as_ref().unwrap();
+        filtered
+            .iter()
+            .map(|&i| (items[i].label.clone(), items[i].detail.clone()))
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+async fn markdown_floating_outline_jumps_pins_and_gets_out_of_the_editor(cx: &mut TestAppContext) {
+    let body = "正文\n\n".repeat(50);
+    let text = format!("# 标题\n\n{body}## 下一节\n\n{body}");
+    let (root, window, this) = outline_fixture(cx, "floating", &text);
+    let list = this.read_with(cx, |p, _| {
+        p.active_preview().unwrap().1.reading_list().clone()
+    });
+    window_do(cx, window, |window, cx| {
+        let focus = window.focused(cx).unwrap();
+        let width = list.viewport_bounds().size.width;
+        assert_eq!(window.find(("md-mark", 0usize)).selected(), Some(true));
+        assert_eq!(
+            window.find("md-outline").bounds().top(),
+            list.viewport_bounds().top() + theme::MD_BLOCK_GAP
+        );
+        assert!(
+            window.find("md-outline").bounds().right()
+                <= window.find(("md-block", 0usize)).bounds().left()
+        );
+        window.hover("md-outline", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(("md-heading", 1usize)).label(), Some("下一节"));
+        assert_eq!(list.viewport_bounds().size.width, width);
+        window.click(("md-heading", 1usize), cx);
+        window.render_frame(cx);
+        assert_eq!(list.logical_scroll_top().item_ix, 51);
+        assert!(focus.is_focused(window));
+        window.hover(("md-block", 51usize), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(("md-mark", 1usize)).selected(), Some(true));
+        window.hover("md-outline", cx);
+        window.click("md-outline-pin", cx);
+        window.hover(("md-block", 51usize), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("md-outline-pin").label(), Some("取消固定目录"));
+        assert!(
+            window.find("md-outline").bounds().right()
+                <= window.find(("md-block", 51usize)).bounds().left()
+        );
+        assert!(list.viewport_bounds().size.width < width);
+        assert!(focus.is_focused(window));
+        window.click(("md-block", 51usize), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("md-outline").is_none());
+        window.input("修改", cx);
+    });
+    assert_eq!(editing(cx, &this), Some(Some(51)));
+    assert_eq!(buffer(cx, &this), text.replace("下一节", "下一节修改"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui_kit::test]
+async fn markdown_floating_outline_scrolls_independently_and_hides_in_narrow_panes(
+    cx: &mut TestAppContext,
+) {
+    let text = (0..200)
+        .map(|i| format!("## 第 {i} 节\n\n正文\n\n"))
+        .collect::<String>();
+    let (root, window, this) = outline_fixture(cx, "wide", &text);
+    let list = this.read_with(cx, |p, _| {
+        p.active_preview().unwrap().1.reading_list().clone()
+    });
+    window_do(cx, window, |window, cx| {
+        assert!(window.try_find(("md-mark", 199usize)).is_none());
+        window.hover("md-outline", cx);
+        window.click("md-outline-pin", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("md-heading", 199usize)).is_none());
+        window.scroll(
+            ("md-heading", 3usize),
+            ScrollDelta::Pixels(point(px(0.), -theme::ROW_HEIGHT * 40.)),
+            cx,
+        );
+        assert_eq!(list.logical_scroll_top().item_ix, 0);
+        assert!(window.try_find(("md-heading", 0usize)).is_none());
+        window.click(("md-heading", 42usize), cx);
+        window.render_frame(cx);
+        assert_eq!(list.logical_scroll_top().item_ix, 84);
+        assert_eq!(window.find(("md-heading", 42usize)).selected(), Some(true));
+        window.scroll(
+            ("md-block", 85usize),
+            ScrollDelta::Pixels(point(px(0.), -theme::ROW_HEIGHT * 8.)),
+            cx,
+        );
+        let section = list.logical_scroll_top().item_ix / 2;
+        assert!(section > 42);
+        assert_eq!(window.find(("md-heading", section)).selected(), Some(true));
+        window.click(("md-heading", 42usize), cx);
+        window.render_frame(cx);
+    });
+    let narrow = size(px(760.), px(600.));
+    cx.simulate_window_resize(window.into(), narrow);
+    window_do(cx, window, |window, cx| {
+        assert_eq!(window.viewport_size(), narrow);
+        assert!(list.viewport_bounds().size.width >= theme::EDITOR_MIN);
+        assert!(window.try_find("md-outline").is_none());
+        assert_eq!(list.logical_scroll_top().item_ix, 84);
+        window.press("cmd-shift-o", cx);
+    });
+    assert_eq!(outline_rows(cx, &this).len(), 200);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui_kit::test]
+async fn markdown_floating_outline_marks_the_last_section_at_the_bottom(cx: &mut TestAppContext) {
+    let text = format!("# 标题\n\n{}## 尾声\n", "正文\n\n".repeat(80));
+    let (root, window, this) = outline_fixture(cx, "bottom", &text);
+    window_do(cx, window, |window, cx| {
+        window.hover("md-outline", cx);
+        window.click("md-outline-pin", cx);
+        window.click(("md-heading", 1usize), cx);
+        window.render_frame(cx);
+        let list = this.read(cx).active_preview().unwrap().1.reading_list();
+        assert!(list.logical_scroll_top().item_ix < 81);
+        assert!(
+            window.find(("md-block", 81usize)).bounds().bottom() <= list.viewport_bounds().bottom()
+        );
+        assert_eq!(window.find(("md-heading", 1usize)).selected(), Some(true));
+        window.click("md-outline-pin", cx);
+        window.hover(("md-block", 81usize), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("md-outline").expanded(), Some(false));
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui_kit::test]
+async fn markdown_outline_jumps_to_the_second_match_inside_the_preview(cx: &mut TestAppContext) {
+    let body = "正文\n\n".repeat(80);
+    let text = format!("# 文档\n\n## 安装\n\n{body}```\n# 安装\n```\n\n### 安装\n\n{body}");
+    let (root, window, this) = outline_fixture(cx, "preview", &text);
+    let list = this.read_with(cx, |p, _| {
+        p.active_preview().unwrap().1.reading_list().clone()
+    });
+    window_do(cx, window, |window, cx| window.press("cmd-shift-o", cx));
+    assert_eq!(outline_rows(cx, &this).len(), 3);
+    window_do(cx, window, |window, cx| window.input("安装", cx));
+    assert_eq!(
+        outline_rows(cx, &this),
+        [
+            ("安装".into(), "H2 · 第 3 行".into()),
+            ("安装".into(), "H3 · 第 169 行".into())
+        ]
+    );
+    window_do(cx, window, |window, cx| window.press("down", cx));
+    window_do(cx, window, |window, cx| window.press("enter", cx));
+    window_do(cx, window, |window, cx| {
+        assert!(this.read(cx).quick_open.is_none());
+        assert_eq!(list.logical_scroll_top().item_ix, 83);
+        assert_eq!(
+            list.bounds_for_item(83).unwrap().top(),
+            list.viewport_bounds().top()
+        );
+        window.press("cmd-shift-o", cx);
+    });
+    window_do(cx, window, |window, cx| {
+        window.click(("pick-row", 1usize), cx)
+    });
+    window_do(cx, window, |_, _| {
+        assert_eq!(list.logical_scroll_top().item_ix, 1)
+    });
+    assert!(!source(cx, &this));
+    assert_eq!(buffer(cx, &this), text);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui_kit::test]
+async fn markdown_outline_awaits_the_edited_block_and_keeps_the_new_selection(
+    cx: &mut TestAppContext,
+) {
+    let (root, window, this) = outline_fixture(cx, "editing", "# 安装\n\n## 说明\n");
+    window_do(cx, window, |window, cx| {
+        window.click(("md-block", 0usize), cx)
+    });
+    window_do(cx, window, |window, cx| window.input("工具", cx));
+    window_do(cx, window, |window, cx| window.press("cmd-shift-o", cx));
+    window_do(cx, window, |window, cx| window.input("工具", cx));
+    settle(cx, Some(window), |cx| !outline_rows(cx, &this).is_empty());
+    assert_eq!(
+        outline_rows(cx, &this),
+        [("安装工具".into(), "H1 · 第 1 行".into())]
+    );
+    assert_eq!(editing(cx, &this), None);
+    window_do(cx, window, |window, cx| window.press("escape", cx));
+    window_do(cx, window, |window, cx| window.press("cmd-shift-o", cx));
+    assert_eq!(outline_rows(cx, &this).len(), 2);
+    window_do(cx, window, |window, cx| {
+        this.update(cx, |p, cx| p.select_pane(Pane::Welcome, window, cx));
+    });
+    this.read_with(cx, |p, _| {
+        assert_eq!(p.active, Pane::Welcome);
+        assert!(p.quick_open.is_none());
+    });
+    assert_eq!(buffer(cx, &this), "# 安装工具\n\n## 说明\n");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui_kit::test]
+async fn markdown_outline_follows_source_edits_and_discards_stale_choices(cx: &mut TestAppContext) {
+    let (root, window, this) = outline_fixture(cx, "source", "# 文档\n\n正文\n");
+    window_do(cx, window, |window, cx| {
+        assert!(window.try_find("md-outline").is_none());
+        window.dispatch_action(Box::new(ToggleMarkdownPreview), cx)
+    });
+    window_do(cx, window, |window, cx| window.input("## 新增\n\n", cx));
+    window_do(cx, window, |window, cx| window.press("cmd-shift-o", cx));
+    window_do(cx, window, |window, cx| window.input("文档", cx));
+    settle(cx, Some(window), |cx| !outline_rows(cx, &this).is_empty());
+    assert_eq!(
+        outline_rows(cx, &this),
+        [("文档".into(), "H1 · 第 3 行".into())]
+    );
+    window_do(cx, window, |window, cx| window.press("enter", cx));
+    assert!(source(cx, &this));
+    window_do(cx, window, |window, cx| {
+        let doc = &this.read(cx).documents[0];
+        assert_eq!(doc.editor.read(cx).cursor(), "## 新增\n\n".len());
+        assert!(doc.editor.read(cx).focus_handle(cx).is_focused(window));
+        window.press("cmd-shift-o", cx);
+    });
+    window_do(cx, window, |window, cx| {
+        window.dispatch_action(Box::new(ToggleMarkdownPreview), cx)
+    });
+    assert!(!source(cx, &this));
+    this.read_with(cx, |p, _| assert!(p.quick_open.is_none()));
+    window_do(cx, window, |window, cx| window.press("cmd-shift-o", cx));
+    settle(cx, Some(window), |cx| outline_rows(cx, &this).len() == 2);
+    window_do(cx, window, |window, cx| {
+        let editor = this.read(cx).documents[0].editor.clone();
+        editor.update(cx, |s, cx| {
+            s.replace_text_in_range(Some(0..0), "# 新文档\n\n", window, cx)
+        });
+    });
+    this.read_with(cx, |p, _| assert!(p.quick_open.is_none()));
+    assert!(buffer(cx, &this).starts_with("# 新文档\n\n## 新增"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[gpui_kit::test]
 async fn markdown_opens_rendered_and_edits_one_block_at_a_time(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

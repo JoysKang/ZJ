@@ -21,9 +21,19 @@ pub struct Block {
     pub kind: Kind,
 }
 
+#[derive(Debug, PartialEq)]
+pub struct Heading {
+    pub block: usize,
+    /// Zero-based source line, like the editor's navigation positions.
+    pub line: u32,
+    pub depth: u8,
+    pub title: String,
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Split {
     pub blocks: Vec<Block>,
+    pub headings: Vec<Heading>,
     /// The source of every link reference definition, one per line. A block that renders alone
     /// needs them appended to resolve `[text][id]`.
     pub definitions: String,
@@ -51,7 +61,7 @@ pub fn split(text: &str) -> Split {
                     })
                     .into_iter()
                     .collect(),
-                definitions: String::new(),
+                ..Split::default()
             };
         }
     };
@@ -64,6 +74,18 @@ pub fn split(text: &str) -> Split {
         let start = position.start.offset;
         let range = start..start + text[start..position.end.offset].trim_end().len();
         let kind = match node {
+            Node::Heading(heading) => {
+                let title = node.to_string();
+                if !title.trim().is_empty() {
+                    split.headings.push(Heading {
+                        block: split.blocks.len(),
+                        line: (position.start.line - 1) as u32,
+                        depth: heading.depth,
+                        title,
+                    });
+                }
+                Kind::Markdown
+            }
             Node::Yaml(_) => Kind::Frontmatter("yaml"),
             Node::Toml(_) => Kind::Frontmatter("toml"),
             Node::Definition(_) => {
@@ -126,6 +148,24 @@ mod tests {
                 "- 一\n\n- 二",
                 "```rust\nfn a() {}\n\nfn b() {}\n```",
                 "| a | b |\n|---|---|\n| 1 | 2 |",
+            ]
+        );
+    }
+
+    #[test]
+    fn outline_uses_only_named_top_level_headings_with_source_positions() {
+        let text = "# **安装** `ZJ`\r\n\r\n```md\r\n# 围栏\r\n```\r\n\r\n##\r\n\r\n> # 引用\r\n\r\n[安装](doc) ZJ\r\n---\r\n\r\n###### 完成 ###\r\n";
+        let split = split(text);
+        assert_eq!(
+            split
+                .headings
+                .iter()
+                .map(|h| (h.block, h.line, h.depth, h.title.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (0, 0, 1, "安装 ZJ"),
+                (4, 10, 2, "安装 ZJ"),
+                (5, 13, 6, "完成")
             ]
         );
     }

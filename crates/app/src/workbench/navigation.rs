@@ -947,11 +947,23 @@ impl Workbench {
 
     /// ⌘⇧O: the outline of the active file in a filterable list.
     pub(super) fn go_to_symbol(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((path, editor)) = self.active_document() else {
+        let Some(doc) = self.active_document_id().and_then(|id| self.document(id)) else {
             return;
         };
+        if let Some(md) = &doc.markdown {
+            let id = doc.id;
+            if md.editing_block().is_some() {
+                self.markdown_leave_block(id, window, cx);
+                // Esc should return to the preview as the textarea is gone.
+                self.focus_preview(window, cx);
+            }
+            self.open_markdown_outline(id, window, cx);
+            return;
+        }
+        let (id, version, generation) = (doc.id, doc.version, self.file_generation);
+        let path = doc.path.clone();
         let language = crate::languages::for_path(&path).0;
-        let text = editor.read(cx).text().to_string();
+        let text = doc.editor.read(cx).text().to_string();
         let job = cx.background_spawn(async move {
             let symbols = symbols::outline(language, &text);
             symbols
@@ -962,6 +974,14 @@ impl Workbench {
         self.nav.task = Some(cx.spawn_in(window, async move |this, cx| {
             let targets = job.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if this.file_generation != generation
+                    || this.active_document_id() != Some(id)
+                    || this
+                        .document(id)
+                        .is_none_or(|doc| doc.version != version || doc.markdown.is_some())
+                {
+                    return;
+                }
                 let items = targets
                     .into_iter()
                     .map(|target| PickItem {
