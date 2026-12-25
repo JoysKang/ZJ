@@ -1580,6 +1580,17 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_text_file_at(path, root, None, window, cx);
+    }
+
+    fn open_text_file_at(
+        &mut self,
+        path: PathBuf,
+        root: Option<PathBuf>,
+        location: Option<(u32, u32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.file_generation += 1;
         let generation = self.file_generation;
         let complete_settings = crate::settings::Settings::path().is_some_and(|p| p == path);
@@ -1601,6 +1612,9 @@ impl Workbench {
                     Ok(loaded) => loaded,
                     Err(error) if let Some(reason) = files::Restricted::of(&error) => {
                         this.open_large(requested, reason, window, cx);
+                        if let Some((line, _)) = location {
+                            this.large_go_to(line as usize, cx);
+                        }
                         return;
                     }
                     Err(error) => {
@@ -1609,11 +1623,18 @@ impl Workbench {
                         return;
                     }
                 };
+                let destination = location.map(|place| (loaded.path.clone(), place));
                 if this
                     .install_loaded(loaded, indent, complete_settings, window, cx)
                     .is_some()
                 {
                     this.apply_pending_place(window, cx);
+                }
+                if let Some((path, (line, column))) = destination
+                    && let Pane::Document(id) = this.active
+                    && this.document(id).is_some_and(|doc| doc.path == path)
+                {
+                    this.go_to_line(line, column, window, cx);
                 }
             });
         }));
@@ -1708,6 +1729,26 @@ impl Workbench {
             });
         }
         cx.notify();
+    }
+
+    pub(crate) fn open_target(
+        &mut self,
+        target: crate::cli::Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::cli::Target;
+        match target {
+            Target::File(path) => self.open_now(path, window, cx),
+            Target::Location(path, line, column) => {
+                let root = self.root_for(&path);
+                self.open_text_file_at(path, root, Some((line - 1, column - 1)), window, cx);
+            }
+            Target::Diff(left, right) => {
+                self.select_for_comparison(left, cx);
+                self.compare_with_selected(right, window, cx);
+            }
+        }
     }
 
     /// A file from the command line: opened now.

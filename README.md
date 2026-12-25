@@ -26,7 +26,11 @@ Git 操作结果采用单行摘要，详情按需展开，错误默认展开并�
 export CARGO_HOME="$PWD/target/cargo-home"
 cargo build --release --locked
 ./target/release/workspace-editor --windows 3
+./target/release/workspace-editor . crates/app/src/main.rs:42:3
+./target/release/workspace-editor . --diff before.rs after.rs
 ```
+
+`文件:行[:列]` 从 1 开始，列按 Unicode 字符计，省略时落到行首。若带冒号的完整文件名已存在，优先按原名打开。大文件只定位到行。`--diff` 按参数顺序比较两个本地文件，按右侧文件选择工作区窗口。一次启动可指定多个普通文件，带定位或比较时只接受一个定位目标或一对比较文件。
 
 每个根目录对应一个窗口；未指定根目录时默认只开一个空白窗口，可在欢迎页或资源管理器里点「打开文件夹」选择工作区，或用「打开文件」单独编辑文件。可用 `--windows 1`、`--windows 3`、`--windows 5` 对照基础占用。原型最多五个窗口。
 

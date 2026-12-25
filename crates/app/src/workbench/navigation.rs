@@ -1118,19 +1118,25 @@ impl Placement {
         editor.update(cx, |state, cx| {
             let rope = state.text().clone();
             let (start, end) = match *self {
-                Placement::Line { line, column, .. } | Placement::Point { line, column, .. } => {
-                    // A column past the line (the file changed since the search) stays on it.
+                Placement::Line { line, column, .. } => {
+                    // User-entered columns count characters. Kit clamps to the line's end.
+                    let start = if line as usize >= rope.lines_len() {
+                        rope.len()
+                    } else {
+                        rope.position_to_offset(&lsp_types::Position::new(line, column))
+                    };
+                    (start, start)
+                }
+                Placement::Point {
+                    line, column, len, ..
+                } => {
+                    // Search and symbol positions are byte columns; keep them on the line.
                     let column = (column as usize).min(rope.line_len(line as usize));
                     let start = rope.point_to_offset(gpui_kit::component::input::Point::new(
                         line as usize,
                         column,
                     ));
-                    match *self {
-                        Placement::Point { len, .. } => {
-                            (start, (start + len as usize).min(rope.len()))
-                        }
-                        _ => (start, start),
-                    }
+                    (start, (start + len as usize).min(rope.len()))
                 }
                 Placement::Offset(offset) => {
                     let offset = offset.min(rope.len());

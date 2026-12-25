@@ -47,6 +47,53 @@ fn request_index(cx: &mut TestAppContext, this: &Entity<Workbench>) {
 }
 
 #[gpui_kit::test]
+async fn navigation_line_columns_are_characters_but_symbol_columns_are_bytes(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let root = temp_root("columns");
+    let path = root.join("columns.txt");
+    let text = "首行\n中文🦀abc\n末行";
+    std::fs::write(&path, text).unwrap();
+    let (window, this) = open(cx, root.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        this.update(cx, |p, cx| {
+            p.open_file(path.clone(), Some(root.clone()), window, cx)
+        });
+    })
+    .unwrap();
+    settle(cx, Some(window), |cx| {
+        this.read_with(cx, |p, _| p.documents.len() == 1)
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        this.update(cx, |p, cx| {
+            let editor = p.documents[0].editor.clone();
+            p.go_to_line(1, 3, window, cx);
+            assert_eq!(editor.read(cx).cursor(), text.find('a').unwrap());
+            p.go_to_line(1, u32::MAX, window, cx);
+            assert_eq!(editor.read(cx).cursor(), text.rfind('\n').unwrap());
+            p.go_to_line(u32::MAX, 1, window, cx);
+            assert_eq!(editor.read(cx).cursor(), text.len());
+            p.go(
+                path,
+                navigation::Placement::Point {
+                    line: 1,
+                    column: "中文".len() as u32,
+                    len: 0,
+                    viewport_y: None,
+                    center: false,
+                },
+                window,
+                cx,
+            );
+            assert_eq!(editor.read(cx).cursor(), text.find('🦀').unwrap());
+        });
+    })
+    .unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui_kit::test]
 async fn a_long_inactive_window_releases_its_symbol_index(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = temp_root("release");
