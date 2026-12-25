@@ -89,6 +89,73 @@ async fn cli_targets_place_unicode_cancel_late_opens_and_compare_in_order(cx: &m
 }
 
 #[gpui_kit::test]
+async fn diff_files_follow_changes_in_one_side_and_preserve_pins(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo = Fixture::new("diff-files");
+    repo.git(&["init", "-q"]);
+    let a = repo.0.join("a.txt");
+    let b = repo.0.join("b.txt");
+    let middle = "context\n".repeat(80);
+    std::fs::write(&a, format!("old\n{middle}old\n")).unwrap();
+    repo.git(&["add", "a.txt"]);
+    std::fs::write(&a, format!("one\n{middle}two\n")).unwrap();
+    std::fs::write(&b, "new\n").unwrap();
+    let (handle, this) = open(cx, repo.0.clone());
+    cx.update(|cx| cx.bind_keys(diff_files::key_bindings()));
+    cx.update_window(handle.into(), |_, window, cx| {
+        this.update(cx, |p, cx| {
+            let row = p
+                .rows
+                .iter()
+                .find(|r| matches!(r, Row::File(_, _, DiffSide::Worktree, _)))
+                .unwrap();
+            let Row::File(g, i, side, _) = *row else {
+                unreachable!()
+            };
+            p.open_diff(g, i, side, window, cx);
+        });
+    })
+    .unwrap();
+    let loaded = |cx: &mut TestAppContext, path: &PathBuf, change| {
+        settle(cx, Some(handle), |cx| {
+            this.read_with(cx, |p, _| {
+                !p.diff.loading
+                    && p.diff.pending_scroll.is_none()
+                    && p.diff.change == Some(change)
+                    && p.diff.tab.as_ref().is_some_and(|tab| &tab.path == path)
+            })
+        });
+    };
+    loaded(cx, &a, 0);
+    cx.update_window(handle.into(), |_, window, cx| {
+        this.update(cx, |p, cx| p.pin_current_diff(window, cx));
+        window.render_frame(cx);
+        window.press("cmd-alt-down", cx);
+    })
+    .unwrap();
+    loaded(cx, &b, 0);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.press("cmd-alt-down", cx);
+        this.read_with(cx, |p, _| {
+            assert_eq!(p.archived_diffs.len(), 1);
+            assert_eq!(p.diff.tab.as_ref().unwrap().path, b);
+            assert!(p.reading.saved.reviewed.is_empty());
+        });
+        window.press("cmd-alt-up", cx);
+    })
+    .unwrap();
+    loaded(cx, &a, 1);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.press("cmd-alt-up", cx);
+        this.read_with(cx, |p, _| {
+            assert_eq!(p.diff.change, Some(1));
+            assert!(!p.diff_staged());
+        });
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 async fn feature_preview_promotes_edits_and_drag_preserves_active_identity(
     cx: &mut TestAppContext,
 ) {

@@ -89,6 +89,7 @@ pub(super) enum PendingScroll {
     /// The first change of the layout being built; resolved once its change list exists,
     /// so whitespace filtering and the chosen layout apply.
     FirstChange,
+    LastChange,
 }
 
 #[derive(Clone, Copy)]
@@ -192,13 +193,8 @@ impl Workbench {
                     PendingScroll::Row(source, strategy) => {
                         self.diff.scroll.scroll_to_item_strict(source, strategy);
                     }
-                    PendingScroll::FirstChange => {
-                        let first = self.diff_change_starts().first().copied();
-                        if let Some(row) = first {
-                            self.diff
-                                .scroll
-                                .scroll_to_item_strict(row, ScrollStrategy::Center);
-                        }
+                    PendingScroll::FirstChange | PendingScroll::LastChange => {
+                        self.reveal_change_edge(pending);
                     }
                 }
             } else if let Some(source) = top_source {
@@ -269,13 +265,8 @@ impl Workbench {
                             let row = this.diff_visible_row(source, this.diff_is_inline());
                             this.diff.scroll.scroll_to_item_strict(row, strategy);
                         }
-                        PendingScroll::FirstChange => {
-                            let first = this.diff_change_starts().first().copied();
-                            if let Some(row) = first {
-                                this.diff
-                                    .scroll
-                                    .scroll_to_item_strict(row, ScrollStrategy::Center);
-                            }
+                        PendingScroll::FirstChange | PendingScroll::LastChange => {
+                            this.reveal_change_edge(pending);
                         }
                     }
                 } else if let Some(source) = top_source {
@@ -461,6 +452,21 @@ impl Workbench {
             Some(doc) if self.diff_is_inline() => &doc.inline_changes,
             Some(doc) => &doc.changes,
             None => &[],
+        }
+    }
+
+    fn reveal_change_edge(&mut self, pending: PendingScroll) {
+        let starts = self.diff_change_starts();
+        let index = if matches!(pending, PendingScroll::LastChange) {
+            starts.len().saturating_sub(1)
+        } else {
+            0
+        };
+        if let Some(&row) = starts.get(index) {
+            self.diff.change = Some(index);
+            self.diff
+                .scroll
+                .scroll_to_item_strict(row, ScrollStrategy::Center);
         }
     }
 
@@ -650,6 +656,9 @@ impl Workbench {
                         .text_color(colors.muted)
                         .child("恢复全部空白差异后可按行暂存／还原"),
                 )
+            })
+            .when_some(self.diff.files.as_ref(), |bar, files| {
+                bar.child(self.render_diff_files(files, cx))
             })
             .child(
                 action("diff-previous", IconName::ArrowUp, "上一个更改")
@@ -1562,6 +1571,7 @@ impl DiffPane {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Workbench>) -> Self {
         Self {
             tab: None,
+            files: None,
             review: DiffReview::new(window, cx),
             title: String::new(),
             fallback: None,
@@ -1592,6 +1602,7 @@ mod reading_tests;
 /// The diff tab: what it shows, the parsed document, selection and scrolling, and its loading task.
 pub(super) struct DiffPane {
     pub(super) tab: Option<DiffTab>,
+    pub(super) files: Option<super::diff_files::Neighbors>,
     pub(super) review: DiffReview,
     pub(super) title: String,
     /// Git's raw text in a read-only editor, shown only when the patch cannot be parsed.

@@ -26,6 +26,7 @@ impl Workbench {
     pub(super) fn prepare_new_diff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_file_open();
         self.diff.pending_scroll = None;
+        self.diff.files = None;
         if self.diff_pinned && self.diff.tab.is_some() {
             self.diff.cancel.store(true, Ordering::Relaxed);
             self.diff.task = None;

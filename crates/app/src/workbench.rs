@@ -38,6 +38,8 @@ pub use commands::ShowAllCommands;
 #[cfg(test)]
 #[path = "workbench/commands_ui_tests.rs"]
 mod commands_ui_tests;
+mod diff_files;
+pub use diff_files::key_bindings as diff_file_key_bindings;
 mod diff_navigation;
 #[cfg(test)]
 #[path = "workbench/diff_navigation_ui_tests.rs"]
@@ -2417,7 +2419,12 @@ impl Workbench {
 
     fn rebuild_rows(&mut self) {
         self.rebuild_decorations();
+        self.refill_scm_rows();
+    }
+
+    fn refill_scm_rows(&mut self) {
         self.fill_rows();
+        self.diff.files = self.diff_neighbors();
         // Keep the scroll position: resize at the tail, then remeasure every row in place.
         let (old, new) = (self.scm_list.item_count(), self.rows.len());
         let kept = old.min(new);
@@ -2681,6 +2688,7 @@ impl Workbench {
             timing.mark("skipped");
             return;
         };
+        self.diff.files = self.diff_neighbors();
         if crate::image_file::supported(&diff.path)
             && let DiffSource::Git(request) = &diff.source
         {
@@ -2831,7 +2839,7 @@ impl Workbench {
                                     Some(doc) => {
                                         this.diff.fallback = None;
                                         this.diff.doc = Some(doc);
-                                        if fresh {
+                                        if fresh && this.diff.pending_scroll.is_none() {
                                             this.reveal_first_change();
                                         }
                                     }
@@ -2981,6 +2989,8 @@ impl Render for Workbench {
             .key_context("WorkspaceEditor")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &NewWindow, _, cx| this.new_window(cx)))
+            .on_action(cx.listener(|this, _: &diff_files::PreviousFile, window, cx| this.step_diff_file(false, window, cx)))
+            .on_action(cx.listener(|this, _: &diff_files::NextFile, window, cx| this.step_diff_file(true, window, cx)))
             .on_action(cx.listener(|this, _: &OpenFile, window, cx| {
                 this.choose_path(false, window, cx);
             }))
