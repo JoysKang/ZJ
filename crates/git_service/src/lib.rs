@@ -486,7 +486,14 @@ impl GitService {
     pub fn execute(&self, request: &Request, cancel: &AtomicBool) -> io::Result<Reply> {
         let lock = self.repo_lock(&request.repo.id);
         let _serial = self.lock_repo(&lock, cancel)?;
-        self.execute_locked(request, cancel)
+        self.execute_locked(request, cancel, FULL_CONTEXT)
+    }
+
+    /// Display-only patch. Partial staging and the single-file viewer require full context.
+    pub fn review_excerpt(&self, request: &Request, cancel: &AtomicBool) -> io::Result<Reply> {
+        let lock = self.repo_lock(&request.repo.id);
+        let _serial = self.lock_repo(&lock, cancel)?;
+        self.execute_locked(request, cancel, "--unified=3")
     }
 
     fn repo_lock(&self, id: &RepoId) -> Arc<RepoLock> {
@@ -525,7 +532,12 @@ impl GitService {
         Ok(RepoGuard(lock))
     }
 
-    fn execute_locked(&self, request: &Request, cancel: &AtomicBool) -> io::Result<Reply> {
+    fn execute_locked(
+        &self,
+        request: &Request,
+        cancel: &AtomicBool,
+        context: &str,
+    ) -> io::Result<Reply> {
         let (mut args, allow_difference) = match &request.operation {
             Operation::UntrackedDiff { path } => {
                 validate_relative_path(path)?;
@@ -550,7 +562,7 @@ impl GitService {
                             "--no-ext-diff".into(),
                             "--no-textconv".into(),
                             "--no-color".into(),
-                            FULL_CONTEXT.into(),
+                            context.into(),
                             SRC_PREFIX.into(),
                             DST_PREFIX.into(),
                             "--".into(),
@@ -576,7 +588,7 @@ impl GitService {
                             "--no-ext-diff".into(),
                             "--no-textconv".into(),
                             "--no-color".into(),
-                            FULL_CONTEXT.into(),
+                            context.into(),
                             SRC_PREFIX.into(),
                             DST_PREFIX.into(),
                             "--".into(),
@@ -609,7 +621,7 @@ impl GitService {
                     "--no-ext-diff".into(),
                     "--no-textconv".into(),
                     "--no-color".into(),
-                    FULL_CONTEXT.into(),
+                    context.into(),
                     SRC_PREFIX.into(),
                     DST_PREFIX.into(),
                 ];
@@ -647,7 +659,7 @@ impl GitService {
                     "--no-textconv".into(),
                     "--no-color".into(),
                     "-M".into(),
-                    FULL_CONTEXT.into(),
+                    context.into(),
                     SRC_PREFIX.into(),
                     DST_PREFIX.into(),
                     base.into(),
@@ -662,6 +674,9 @@ impl GitService {
                 (args, false)
             }
         };
+        if context != FULL_CONTEXT {
+            args.splice(0..0, ["-c".into(), "diff.interHunkContext=0".into()]);
+        }
         args.insert(0, "--no-lazy-fetch".into());
         let output = self.run_command(&request.repo.worktree, &args, cancel, allow_difference)?;
         Ok(Reply {
@@ -699,6 +714,7 @@ impl GitService {
                     operation: Operation::Status,
                 },
                 cancel,
+                FULL_CONTEXT,
             )?;
             let mut status = parse_status(&reply.output)?;
             let after = write::snapshot_version(repo)?;

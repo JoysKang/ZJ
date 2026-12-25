@@ -5,9 +5,9 @@ use super::*;
 use core::prelude::v1::test;
 use gpui_kit::{TestAppContext, test::TestWindowExt};
 
-struct Fixture(PathBuf);
+pub(super) struct Fixture(pub(super) PathBuf);
 impl Fixture {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let root = std::env::temp_dir().join(format!(
             "zj-features-{name}-{}-{}",
             std::process::id(),
@@ -16,7 +16,7 @@ impl Fixture {
         std::fs::create_dir(&root).unwrap();
         Self(std::fs::canonicalize(root).unwrap())
     }
-    fn git(&self, args: &[&str]) {
+    pub(super) fn git(&self, args: &[&str]) {
         let result = std::process::Command::new("git")
             .arg("-C")
             .arg(&self.0)

@@ -54,6 +54,7 @@ pub(super) const COMMANDS: &[Command] = &[
     command!("比较: 与剪贴板比较", CompareWithClipboard),
     command!("Git: 文件历史", FileHistory),
     command!("Git: 比较引用或合并基点…", CompareRevisions),
+    command!("Git: 集中审阅更改", ReviewChanges),
     command!("补丁: 导入并检查…", ImportPatch),
     command!("补丁: 导出当前比较…", ExportPatch),
     command!("文件: 关闭编辑器", CloseEditor),

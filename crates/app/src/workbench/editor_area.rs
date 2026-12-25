@@ -178,6 +178,7 @@ impl Workbench {
                     Pane::Document(id) => this.close_document(id, window, cx),
                     Pane::Diff => this.close_preview(window, cx),
                     Pane::Graph => this.close_graph(window, cx),
+                    Pane::Combined => this.close_combined(window, cx),
                     Pane::Large => this.close_large(window, cx),
                     Pane::Image(id) => this.close_image(id, window, cx),
                     Pane::SavedDiff(id) => this.close_saved_diff(id, window, cx),
@@ -413,6 +414,21 @@ impl Workbench {
                 pending: None,
             });
         }
+        if let Some(combined) = &self.combined {
+            specs.push(TabSpec {
+                key: usize::MAX - 4,
+                pane: Pane::Combined,
+                icon: "",
+                lucide: Some(IconName::FileText),
+                label: "集中审阅".to_string(),
+                tooltip: format!("集中审阅 · {}", combined.repo.worktree.display()),
+                path: combined.repo.worktree.clone(),
+                dirty: false,
+                note: None,
+                deleted: false,
+                pending: None,
+            });
+        }
         if self.settings_pane.is_some() {
             specs.push(TabSpec {
                 key: usize::MAX - 3,
@@ -541,6 +557,7 @@ impl Workbench {
                             + " · Diff"
                     }
                     Pane::Graph => format!("{} · Git 图", spec.path.display()),
+                    Pane::Combined => format!("{} · 集中审阅", spec.path.display()),
                     Pane::Large => format!("{} · 只读", path.display()),
                     Pane::Settings => "设置".to_string(),
                     _ => path.display().to_string(),
@@ -801,7 +818,7 @@ impl Workbench {
         self.active != Pane::Welcome || !self.tab_specs().is_empty()
     }
 
-    pub(super) fn render_editor_area(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_editor_area(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if !self.shows_tab_bar() {
             return self.render_welcome(cx);
         }
@@ -810,6 +827,7 @@ impl Workbench {
             Pane::Diff if self.image_diff.is_some() => self.render_image_diff(cx),
             Pane::Diff => self.render_diff(cx),
             Pane::Graph => self.render_graph(cx),
+            Pane::Combined => self.render_combined(window, cx),
             Pane::Large => self.render_large(cx),
             Pane::Settings => self.render_settings(cx),
             Pane::Image(id) => self.render_image(id, cx),
@@ -835,7 +853,7 @@ impl Workbench {
             .min_w_0()
             .min_h_0()
             // The shell paints the surface; rectangular child fills leak past its corners.
-            .child(self.render_tabs(cx))
+            .when(!self.review_focused_layout(),|area|area.child(self.render_tabs(cx)))
             .children(self.render_disk_banner(cx))
             .children(self.render_conflict_bar(cx))
             .child(

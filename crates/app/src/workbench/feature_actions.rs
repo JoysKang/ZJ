@@ -10,6 +10,7 @@ gpui_kit::actions!(
         CompareWithClipboard,
         FileHistory,
         CompareRevisions,
+        ReviewChanges,
         ImportPatch,
         ExportPatch
     ]
@@ -66,12 +67,17 @@ impl Workbench {
             self.export_diff_patch(window, cx);
             return;
         }
-        if action.as_any().is::<CompareRevisions>() {
+        let review = action.as_any().is::<ReviewChanges>();
+        if review || action.as_any().is::<CompareRevisions>() {
             let group = self
                 .active_group()
                 .or_else(|| (self.groups.len() == 1).then_some(0));
             if let Some(g) = group {
-                self.open_revision_comparison(g, window, cx);
+                if review {
+                    self.open_combined(g, window, cx);
+                } else {
+                    self.open_revision_comparison(g, window, cx);
+                }
             } else {
                 self.message = "请先打开仓库里的文件，或在源代码管理里选择仓库".into();
                 cx.notify();

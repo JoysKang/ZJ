@@ -32,6 +32,8 @@ pub struct Settings {
     pub hidden_files: HiddenFiles,
     /// The diff editor opens inline (top / bottom) instead of side by side.
     pub diff_inline: bool,
+    /// Single clicks in Source Control navigate the repository review by default.
+    pub combined_review: bool,
     /// Source Control lists only repositories with changes.
     pub hide_clean_repos: bool,
     /// Full-text search skips what `.gitignore` ignores (and dot files hidden by default).
@@ -64,6 +66,7 @@ impl Default for Settings {
             show_hidden: false,
             hidden_files: HiddenFiles::default(),
             diff_inline: true,
+            combined_review: true,
             hide_clean_repos: false,
             search_use_excludes: true,
             search_exclude: SEARCH_EXCLUDE_DEFAULT.into(),
@@ -148,6 +151,7 @@ impl Settings {
                 .and_then(|patterns| HiddenFiles::new(patterns).ok())
                 .unwrap_or(defaults.hidden_files),
             diff_inline: flag("diff_inline", defaults.diff_inline),
+            combined_review: flag("combined_review", defaults.combined_review),
             hide_clean_repos: flag("hide_clean_repos", defaults.hide_clean_repos),
             search_use_excludes: flag("search_use_excludes", defaults.search_use_excludes),
             search_exclude: value
@@ -189,6 +193,7 @@ impl Settings {
             "show_hidden": self.show_hidden,
             "hidden_files": self.hidden_files.patterns(),
             "diff_inline": self.diff_inline,
+            "combined_review": self.combined_review,
             "hide_clean_repos": self.hide_clean_repos,
             "search_use_excludes": self.search_use_excludes,
             "search_exclude": self.search_exclude,
@@ -481,6 +486,7 @@ mod tests {
             show_hidden: true,
             hidden_files: HiddenFiles::new(vec!["*.log".into(), "!keep.log".into()]).unwrap(),
             diff_inline: false,
+            combined_review: false,
             hide_clean_repos: true,
             search_use_excludes: false,
             search_exclude: "*.log".into(),

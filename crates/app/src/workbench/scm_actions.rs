@@ -37,7 +37,7 @@ impl Workbench {
         side: DiffSide,
     ) -> Option<WriteRequest> {
         let group = self.groups.get(g)?;
-        if group.write_pending {
+        if group.write_pending || (index.is_none() && self.review_nav.hidden(g).is_some()) {
             return None;
         }
         let status = group.status.as_ref()?.as_ref().ok()?;
@@ -47,10 +47,7 @@ impl Workbench {
             None => status.changes.as_slice(),
         };
         for change in changes {
-            if !match side {
-                DiffSide::Staged => change.staged(),
-                DiffSide::Worktree => change.unstaged(),
-            } {
+            if !in_change_group(change, side) {
                 continue;
             }
             paths.extend(change.paths(side));
@@ -72,7 +69,7 @@ impl Workbench {
     /// Discard request for one change or the whole worktree group; conflicts are left out.
     pub(super) fn scm_discard(&self, g: usize, index: Option<usize>) -> Option<WriteRequest> {
         let group = self.groups.get(g)?;
-        if group.write_pending {
+        if group.write_pending || (index.is_none() && self.review_nav.hidden(g).is_some()) {
             return None;
         }
         let status = group.status.as_ref()?.as_ref().ok()?;
@@ -695,9 +692,14 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(group) = self.groups.iter().find(|g| g.repo.id == id) else {
+        let Some(index) = self.group_of(&id) else {
             return;
         };
+        if self.review_nav.hidden(index).is_some() {
+            self.note_git_result(index, "请切回全部，核对隐藏的文件后再提交", cx);
+            return;
+        }
+        let group = &self.groups[index];
         let Some(Ok(status)) = &group.status else {
             return;
         };
@@ -706,7 +708,7 @@ impl Workbench {
         if mode != CommitMode::Amend && message.trim().is_empty() {
             if let Some(index) = self.groups.iter().position(|g| g.repo.id == id) {
                 let input = self.groups[index].commit_input.clone();
-                // Reveal the message box: the hint is useless if it stays collapsed.
+                self.scm_repo = Some(id);
                 self.groups[index].expanded = true;
                 self.note_git_result(index, "请输入提交消息", cx);
                 self.rebuild_rows();

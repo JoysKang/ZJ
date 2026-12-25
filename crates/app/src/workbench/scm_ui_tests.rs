@@ -1666,10 +1666,19 @@ fn external_merge_refresh(cx: &mut TestAppContext, hold_index: bool, overflow: b
         },
     );
     let file_row = this.read_with(cx, |p, _| {
-        p.rows
+        let mut files = p
+            .rows
             .iter()
-            .position(|row| matches!(row, Row::File(..)))
-            .unwrap()
+            .enumerate()
+            .filter(|(_, row)| matches!(row, Row::File(..)));
+        let (index, row) = files.next().unwrap();
+        assert!(matches!(row, Row::File(0, _, DiffSide::Worktree, _)));
+        assert!(
+            files.next().is_none(),
+            "one unmerged file must have one row"
+        );
+        assert!(p.scm_paths(0, None, DiffSide::Staged).is_none());
+        index
     });
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -2448,6 +2457,124 @@ async fn section_actions_stay_visible_away_from_the_heading(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+async fn narrow_review_and_quick_open_never_write_the_index(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo = fixture("narrow-read-only", 0);
+    let file = "src/workbench/combined/navigation.rs";
+    std::fs::create_dir_all(repo.join("src/workbench/combined")).unwrap();
+    std::fs::write(repo.join(file), "fn base() {}\n").unwrap();
+    std::fs::write(repo.join("review.md"), "# Review\n\n## Files\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "base"]);
+    std::fs::write(repo.join(file), "fn staged() {}\n").unwrap();
+    git(&repo, &["add", file]);
+    std::fs::write(repo.join(file), "fn changed() {}\n").unwrap();
+    let (handle, this) = open(cx, repo.clone());
+    cx.update(|cx| {
+        cx.bind_keys(crate::workbench::scm_key_bindings());
+        cx.bind_keys([KeyBinding::new(
+            "cmd-p",
+            QuickOpenFile,
+            Some("WorkspaceEditor"),
+        )]);
+    });
+    let narrow = size(px(760.), px(820.));
+    cx.simulate_window_resize(handle.into(), narrow);
+    cx.update_window(handle.into(), |_, window, cx| {
+        assert_eq!(window.viewport_size(), narrow);
+        window.render_frame(cx);
+        window.press("ctrl-shift-g", cx);
+    })
+    .unwrap();
+    settle(cx, Some(handle), |cx| {
+        this.read_with(cx, |p, _| {
+            p.active == Pane::Combined && p.review_stats(0, 0, DiffSide::Worktree).is_some()
+        })
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        assert_eq!(this.read(cx).write_generation, 0);
+        window.press("cmd-p", cx);
+        window.render_frame(cx);
+        assert!(this.read(cx).quick_open.is_some());
+        window.input("review.md", cx);
+    })
+    .unwrap();
+    settle(cx, Some(handle), |cx| {
+        this.read_with(cx, |p, _| {
+            p.quick_open.as_ref().is_some_and(|q| {
+                q.results
+                    .first()
+                    .is_some_and(|path| path.ends_with("review.md"))
+            })
+        })
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    settle(cx, Some(handle), |cx| {
+        this.read_with(cx, |p, _| p.active_preview().is_some())
+    });
+    this.read_with(cx, |p, _| assert_eq!(p.write_generation, 0));
+    git(&repo, &["diff", "--cached", "--quiet", "--", "review.md"]);
+    let staged = std::process::Command::new("git")
+        .current_dir(&repo)
+        .args(["show", &format!(":{file}")])
+        .output()
+        .unwrap();
+    assert!(staged.status.success());
+    assert_eq!(staged.stdout, b"fn staged() {}\n");
+    let _ = std::fs::remove_dir_all(repo.parent().unwrap());
+}
+
+#[gpui_kit::test]
+async fn scm_stats_share_the_action_slot_without_moving_the_status(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo = fixture("stats-slot", 0);
+    std::fs::write(repo.join("a.txt"), "staged\n").unwrap();
+    git(&repo, &["add", "a.txt"]);
+    std::fs::write(repo.join("a.txt"), "staged\nadded\nmore\n").unwrap();
+    let (handle, this) = open(cx, repo.clone());
+    show_scm(cx, &this);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("scm-repo-name", 0usize), cx);
+    })
+    .unwrap();
+    settle(cx, Some(handle), |cx| {
+        this.read_with(cx, |p, _| {
+            p.review_stats(0, 0, DiffSide::Staged) == Some((1, 1))
+                && p.review_stats(0, 0, DiffSide::Worktree) == Some((2, 0))
+        })
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let row = this
+            .read(cx)
+            .rows
+            .iter()
+            .position(|r| matches!(r, Row::File(_, _, DiffSide::Worktree, _)))
+            .unwrap();
+        let stat = ("scm-stats", row);
+        let actions = ("scm-file-actions", row);
+        let tag = ("scm-status", row);
+        let before = window.find(tag).bounds();
+        assert!(window.find(stat).visible());
+        assert!(window.find(stat).bounds().right() <= before.left());
+        assert!(!window.find(actions).visible());
+        window.hover(("scm-row-bounds", row), cx);
+        assert!(!window.find(stat).visible());
+        assert!(window.find(actions).visible());
+        assert_eq!(window.find(tag).bounds(), before);
+        window.hover(("scm-repo-graph", 0usize), cx);
+        assert!(window.find(stat).visible());
+    })
+    .unwrap();
+    let _ = std::fs::remove_dir_all(repo.parent().unwrap());
+}
+
+#[gpui_kit::test]
 async fn hidden_file_actions_keep_their_slot_and_do_not_stage(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let repo = fixture("hidden-actions", 0);
@@ -3132,8 +3259,19 @@ async fn scm_file_rows_answer_the_keyboard(cx: &mut TestAppContext) {
             p.refresh_completed && p.rows.iter().any(|row| matches!(row, Row::File(..)))
         })
     });
-    // ⌃⇧G shows Source Control and puts the keyboard on the first file, no mouse involved.
+    // The read-only queue must not arm the staging shortcut.
     cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-shift-g", cx);
+        window.render_frame(cx);
+        assert!(window.find("review-queue").visible());
+        assert!(!this.read(cx).scm_focus.is_focused(window));
+        assert!(window.try_find("review-git-panel").is_none());
+        window.press("space", cx);
+        assert!(this.read(cx).review_focused_layout());
+        assert_eq!(this.read(cx).write_generation, 0);
+        window.press("escape", cx);
+        this.update(cx, |p, cx| p.set_review_mode(false, window, cx));
         window.render_frame(cx);
         window.press("ctrl-shift-g", cx);
     })
@@ -3143,7 +3281,7 @@ async fn scm_file_rows_answer_the_keyboard(cx: &mut TestAppContext) {
         p.scm_selected
             .as_ref()
             .map(|selected| selected.path.clone())
-            .expect("⌃⇧G selects the first file")
+            .expect("Git operations selects the first file")
     });
     cx.update_window(handle.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -3279,7 +3417,8 @@ async fn the_repository_filter_hides_and_restores_repositories(cx: &mut TestAppC
 
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click("scm-filter", cx);
+        window.click("scm-filter-open", cx);
+        window.render_frame(cx);
         assert!(
             this.read(cx)
                 .scm_filter
@@ -3314,6 +3453,7 @@ async fn the_repository_filter_hides_and_restores_repositories(cx: &mut TestAppC
         );
         window.render_frame(cx);
         assert!(window.try_find("scm-status-line").is_none());
+        assert!(window.try_find("scm-filter").is_none());
     })
     .unwrap();
     let _ = std::fs::remove_dir_all(repo.parent().unwrap());
@@ -3329,7 +3469,12 @@ async fn the_repository_filter_shares_the_header_row_and_the_list_starts_below_i
     show_scm(cx, &this);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
+        assert!(window.try_find("scm-filter").is_none());
+        let initial = window.find("sidebar-title").bounds();
+        window.click("scm-filter-open", cx);
+        window.render_frame(cx);
         let header = window.find("sidebar-title").bounds();
+        assert_eq!(header, initial);
         let field = window.find("scm-filter").bounds();
         let panel = window.find("scm-panel").bounds();
         assert!(
@@ -3364,7 +3509,8 @@ async fn the_repository_filter_matches_part_of_a_name_ignoring_case(cx: &mut Tes
     show_scm(cx, &this);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click("scm-filter", cx);
+        window.click("scm-filter-open", cx);
+        window.render_frame(cx);
         window.input("  REP ", cx);
     })
     .unwrap();

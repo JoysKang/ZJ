@@ -111,6 +111,11 @@ pub(super) enum PickIcon {
 #[derive(Clone)]
 pub(super) enum Pick {
     Jump(Target),
+    Review {
+        token: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        index: usize,
+        hunk: Option<usize>,
+    },
     Heading {
         outline: MarkdownOutline,
         block: usize,
@@ -909,6 +914,9 @@ impl Workbench {
                 .and_then(|quick| quick.previous_focus.clone());
             self.quick_open = None;
             match pick {
+                Some(Pick::Review { token, index, hunk }) => {
+                    self.choose_review(token, index, hunk, window, cx)
+                }
                 Some(Pick::Jump(target)) => self.jump_to(target, true, window, cx),
                 Some(Pick::Heading {
                     outline,

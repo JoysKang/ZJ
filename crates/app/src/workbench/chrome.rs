@@ -216,6 +216,10 @@ impl Workbench {
                 .map(|doc| doc.path.clone()),
             Pane::Diff => self.diff.tab.as_ref().map(|diff| diff.path.clone()),
             Pane::Graph => self.graph.as_ref().map(|graph| graph.repo.worktree.clone()),
+            Pane::Combined => self
+                .combined
+                .as_ref()
+                .map(|combined| combined.repo.worktree.clone()),
             Pane::Large => self.large.as_ref().map(|large| large.path.clone()),
             Pane::Image(id) => self
                 .images

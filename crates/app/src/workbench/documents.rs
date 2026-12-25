@@ -404,6 +404,7 @@ impl Workbench {
             Pane::Document(id) => self.close_document(id, window, cx),
             Pane::Diff => self.close_preview(window, cx),
             Pane::Graph => self.close_graph(window, cx),
+            Pane::Combined => self.close_combined(window, cx),
             Pane::Large => self.close_large(window, cx),
             Pane::Image(id) => self.close_image(id, window, cx),
             Pane::SavedDiff(id) => self.close_saved_diff(id, window, cx),

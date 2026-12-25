@@ -575,7 +575,7 @@ fn flush(builder: &Builder, rows: &mut Vec<PairRow>, removed: &mut Vec<u32>, add
 }
 
 /// Monotone pairs (removed index, added index) maximizing total similarity.
-fn align(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
+pub(crate) fn align(old: &[&str], new: &[&str]) -> Vec<(usize, usize)> {
     let (n, m) = (old.len(), new.len());
     if n == 0 || m == 0 {
         return Vec::new();

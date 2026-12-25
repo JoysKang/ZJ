@@ -32,6 +32,20 @@ pub(super) struct ReadingState {
     store_generation: u64,
 }
 
+impl ReadingState {
+    pub(super) fn reviewed_paths(&self, repo: &Path) -> HashSet<&Path> {
+        self.saved
+            .reviewed
+            .iter()
+            .zip(&self.statuses)
+            .filter_map(|(record, status)| {
+                (record.repo == repo && *status == ReviewStatus::Reviewed)
+                    .then_some(record.path.as_path())
+            })
+            .collect()
+    }
+}
+
 impl Drop for ReadingState {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
@@ -259,17 +273,25 @@ impl Workbench {
             .reviewed
             .iter()
             .enumerate()
-            .filter(|(_, record)| {
-                paths.is_none_or(|paths| {
-                    paths.iter().any(|path| {
-                        let full = record.repo.join(&record.path);
-                        full.starts_with(path) || path.starts_with(&full) || path == &record.repo
+            .filter(|(index, record)| {
+                // A mark, undo or newer watch event may have cancelled a batch.
+                // Carry its unfinished entries into the next verification.
+                self.reading.statuses.get(*index) == Some(&ReviewStatus::Pending)
+                    || paths.is_none_or(|paths| {
+                        paths.iter().any(|path| {
+                            let full = record.repo.join(&record.path);
+                            full.starts_with(path)
+                                || path.starts_with(&full)
+                                || path == &record.repo
+                        })
                     })
-                })
             })
             .map(|(index, record)| (index, record.clone()))
             .collect();
         if records.is_empty() {
+            if self.reading.saved.reviewed.is_empty() {
+                self.sync_combined_progress();
+            }
             return;
         }
         self.reading.cancel.store(true, Ordering::Relaxed);
@@ -281,6 +303,7 @@ impl Workbench {
                 *status = ReviewStatus::Pending;
             }
         }
+        self.sync_combined_progress();
         let cancel = self.reading.cancel.clone();
         let job = cx.background_spawn(async move {
             let checkpoints: Vec<_> = records.iter().map(|(_, record)| record.clone()).collect();
@@ -303,6 +326,7 @@ impl Workbench {
                     }
                 }
                 this.reading.task = None;
+                this.sync_combined_progress();
                 cx.notify();
             });
         }));
@@ -391,19 +415,7 @@ impl Workbench {
                 }
                 match result {
                     Ok(record) => {
-                        if let Some(index) = this.review_index(&path) {
-                            this.reading.saved.reviewed.remove(index);
-                            this.reading.statuses.remove(index);
-                        }
-                        if this.reading.saved.reviewed.len() == review_progress::MAX_REVIEWED {
-                            this.reading.saved.reviewed.remove(0);
-                            this.reading.statuses.remove(0);
-                        }
-                        this.persist_review_checkpoint(record.clone(), true, window, cx);
-                        this.reading.saved.reviewed.push(record);
-                        this.reading.statuses.push(ReviewStatus::Reviewed);
-                        this.message = "已标记已读".into();
-                        this.remember_reading(true, window, cx);
+                        this.store_reviewed(record, window, cx);
                     }
                     Err(error) => this.message = format!("未能标记已读：{error}"),
                 }
@@ -412,11 +424,47 @@ impl Workbench {
         }));
     }
 
+    pub(super) fn store_reviewed(
+        &mut self,
+        record: ReviewCheckpoint,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reading.cancel.store(true, Ordering::Relaxed);
+        self.reading.generation += 1;
+        self.reading.review_edits += 1;
+        self.reading.task = None;
+        if let Some(index) = self.review_index(&record.repo.join(&record.path)) {
+            self.reading.saved.reviewed.remove(index);
+            self.reading.statuses.remove(index);
+        }
+        if self.reading.saved.reviewed.len() == review_progress::MAX_REVIEWED {
+            self.reading.saved.reviewed.remove(0);
+            self.reading.statuses.remove(0);
+        }
+        self.persist_review_checkpoint(record.clone(), true, window, cx);
+        self.reading.saved.reviewed.push(record);
+        self.reading.statuses.push(ReviewStatus::Reviewed);
+        self.refresh_review(Some(&[]), window, cx);
+        self.sync_combined_progress();
+        self.message = "已标记已读".into();
+        self.remember_reading(true, window, cx);
+    }
+
     fn clear_reviewed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.review_path().map(Path::to_path_buf) else {
             return;
         };
-        let Some(index) = self.review_index(&path) else {
+        self.clear_review_path(&path, window, cx);
+    }
+
+    pub(super) fn clear_review_path(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.review_index(path) else {
             return;
         };
         self.reading.cancel.store(true, Ordering::Relaxed);
@@ -426,6 +474,8 @@ impl Workbench {
         let record = self.reading.saved.reviewed.remove(index);
         self.persist_review_checkpoint(record, false, window, cx);
         self.reading.statuses.remove(index);
+        self.refresh_review(Some(&[]), window, cx);
+        self.sync_combined_progress();
         self.remember_reading(true, window, cx);
         cx.notify();
     }
