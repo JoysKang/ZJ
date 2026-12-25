@@ -43,6 +43,8 @@ pub(super) struct LargeView {
     pub(super) path: PathBuf,
     reason: Restricted,
     index: Option<Arc<LineIndex>>,
+    /// Last zero-based jump requested before this viewer's first index is ready.
+    pending_line: Option<usize>,
     error: Option<String>,
     /// The first line held and the held lines.
     held: (usize, Arc<Vec<Line>>),
@@ -82,6 +84,7 @@ impl Workbench {
                 path,
                 reason,
                 index: None,
+                pending_line: None,
                 error: None,
                 held: (0, Arc::default()),
                 reading: None,
@@ -149,11 +152,16 @@ impl Workbench {
         large._read_task = None;
         let (generation, cancel, path) =
             (large.generation, large.cancel.clone(), large.path.clone());
+        let request = cancel.clone();
         let job = cx.background_spawn(async move { large_file::index(&path, &cancel) });
         large._index_task = Some(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
-                let Some(large) = this.large.as_mut().filter(|l| l.generation == generation) else {
+                let Some(large) = this
+                    .large
+                    .as_mut()
+                    .filter(|l| l.generation == generation && Arc::ptr_eq(&l.cancel, &request))
+                else {
                     return;
                 };
                 match result {
@@ -164,9 +172,15 @@ impl Workbench {
                         );
                         large.index = Some(Arc::new(index));
                         large.error = None;
+                        // Scrolling while the index was rebuilt may have started an old read.
+                        large.reading = None;
+                        large._read_task = None;
                         // Re-read what is on screen from the new index.
                         let first = large.held.0;
                         large.held = (first, Arc::default());
+                        if let Some(line) = large.pending_line.take() {
+                            this.large_go_to(line, cx);
+                        }
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                     Err(error) => large.error = Some(error.to_string()),
@@ -191,19 +205,19 @@ impl Workbench {
         if covered(&(first..first + held)) || large.reading.as_ref().is_some_and(covered) {
             return;
         }
-        let start = visible.start.saturating_sub(MARGIN);
-        let range = start
-            ..(visible.end + MARGIN)
-                .min(index.lines)
-                .min(start + large_file::MAX_READ_LINES);
+        let range = index.viewport(visible, MARGIN);
         large.reading = Some(range.clone());
         let (generation, path) = (large.generation, large.path.clone());
         let read = range.clone();
-        let job = cx.background_spawn(async move { large_file::read_lines(&path, &index, read) });
+        let source = index.clone();
+        let job = cx.background_spawn(async move { large_file::read_lines(&path, &source, read) });
         large._read_task = Some(cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
-                let Some(large) = this.large.as_mut().filter(|l| l.generation == generation) else {
+                let Some(large) = this.large.as_mut().filter(|l| {
+                    l.generation == generation
+                        && l.index.as_ref().is_some_and(|i| Arc::ptr_eq(i, &index))
+                }) else {
                     return;
                 };
                 large.reading = None;
@@ -254,6 +268,7 @@ impl Workbench {
             return;
         };
         let Some(lines) = large.index.as_ref().map(|index| index.lines) else {
+            large.pending_line = Some(line);
             return;
         };
         let line = line.min(lines.saturating_sub(1));

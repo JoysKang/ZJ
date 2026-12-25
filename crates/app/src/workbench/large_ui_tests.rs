@@ -114,6 +114,58 @@ async fn a_large_file_opens_in_the_viewer_and_follows_the_disk(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+async fn pending_jumps_follow_only_the_viewer_that_requested_them(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = std::env::temp_dir().join(format!("zj-large-jump-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    let root = std::fs::canonicalize(root).unwrap();
+    let first = root.join("first.sql");
+    let second = root.join("second.sql");
+    let long = "x".repeat(1024 * 1024);
+    std::fs::write(
+        &first,
+        format!("{}{long}\r\ntarget", "before\r\n".repeat(2000)),
+    )
+    .unwrap();
+    std::fs::write(&second, format!("other\n{long}\nend")).unwrap();
+    let (window, this) = open(cx, root.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        this.update(cx, |p, cx| {
+            p.open_large(first.clone(), files::Restricted::LongLine, window, cx);
+            p.large_go_to(2001, cx);
+            p.open_large(second, files::Restricted::LongLine, window, cx);
+        });
+    })
+    .unwrap();
+    settle(cx, Some(window), |cx| {
+        held_line(&this, cx, 0).as_deref() == Some("other")
+    });
+    this.read_with(cx, |p, _| {
+        assert_eq!(p.large.as_ref().unwrap().selection, None)
+    });
+
+    cx.update_window(window.into(), |_, window, cx| {
+        this.update(cx, |p, cx| {
+            p.open_large(first, files::Restricted::LongLine, window, cx);
+            p.large_go_to(8, cx);
+            p.large_go_to(2001, cx);
+            assert!(p.large.as_ref().unwrap().index.is_none());
+        });
+    })
+    .unwrap();
+    settle(cx, Some(window), |cx| {
+        held_line(&this, cx, 2001).as_deref() == Some("target")
+    });
+    this.read_with(cx, |p, _| {
+        let large = p.large.as_ref().unwrap();
+        assert_eq!(large.selection, Some((2001, 2001)));
+        assert!(large.pending_line.is_none());
+        assert!(large.held.1[2000 - large.held.0].cut);
+    });
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[gpui_kit::test]
 async fn the_viewer_goes_to_lines_copies_selected_lines_and_finds(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = std::env::temp_dir().join(format!("zj-large-ui2-{}", std::process::id()));
