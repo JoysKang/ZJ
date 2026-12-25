@@ -42,7 +42,7 @@ impl Fixture {
         }
         f
     }
-    fn git(&self, args: &[&str]) {
+    fn git(&self, args: &[&str]) -> String {
         let output = std::process::Command::new("git")
             .arg("-C")
             .arg(&self.0)
@@ -55,11 +55,220 @@ impl Fixture {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
     }
     fn commit(&self, message: &str) {
         self.git(&["add", "-A"]);
         self.git(&["commit", "-qm", message]);
     }
+}
+
+#[gpui_kit::test]
+async fn graph_worktree_comparison_follows_disk_and_keeps_the_selected_commit(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let f = Fixture::new("worktree");
+    let before = "context\n".repeat(15) + "original\n";
+    std::fs::write(f.0.join("before.txt"), &before).unwrap();
+    f.commit("original");
+    f.git(&["mv", "before.txt", "after.txt"]);
+    f.commit("renamed");
+    let path = f.0.join("after.txt");
+    std::fs::write(&path, "staged\n").unwrap();
+    f.git(&["add", "after.txt"]);
+    std::fs::write(&path, before.replace("original", "disk")).unwrap();
+    std::fs::write(f.0.join("untracked"), "ignored").unwrap();
+    let (handle, this) = open(cx, f.0.clone());
+    cx.update_window(handle.into(), |_, window, cx| {
+        this.update(cx, |p, cx| {
+            p.open_file(path.clone(), Some(f.0.clone()), window, cx)
+        });
+    })
+    .unwrap();
+    settle(cx, None, |cx| {
+        this.read_with(cx, |p, _| !p.documents.is_empty())
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        this.update(cx, |p, cx| {
+            p.documents[0]
+                .editor
+                .update(cx, |editor, cx| editor.set_value("unsaved\n", window, cx));
+            p.open_git_graph(0, window, cx);
+        });
+    })
+    .unwrap();
+    settle(cx, Some(handle), |cx| {
+        cx.update_window(handle.into(), |_, window, _| {
+            window.try_find(("graph-row", 1usize)).is_some()
+        })
+        .unwrap()
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.click(("graph-row", 1usize), cx);
+        window.render_frame(cx);
+        window.click("graph-compare-worktree", cx);
+    })
+    .unwrap();
+    settle(cx, Some(handle), |cx| {
+        this.read_with(cx, |p, _| {
+            p.diff
+                .review
+                .comparison
+                .files()
+                .is_some_and(|files| files.len() == 1)
+        })
+    });
+    let base = this.read_with(cx, |p, _| {
+        let Panel::Worktree { base, files, .. } = &p.diff.review.comparison.panel else {
+            panic!()
+        };
+        assert_eq!(
+            files[0].original_path.as_deref(),
+            Some(Path::new("before.txt"))
+        );
+        assert_eq!(files[0].path, Path::new("after.txt"));
+        base.clone()
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .find("worktree-scope")
+                .label()
+                .unwrap()
+                .contains(WORKTREE_SCOPE)
+        );
+        window.click(("revision-file", 0usize), cx);
+    })
+    .unwrap();
+    let shows = |cx: &mut TestAppContext, text: &str| {
+        this.read_with(cx, |p, _| {
+            p.diff
+                .doc
+                .as_ref()
+                .is_some_and(|doc| doc.old.text.contains("original") && doc.new.text.contains(text))
+        })
+    };
+    settle(cx, None, |cx| shows(cx, "disk"));
+    this.read_with(cx, |p, cx| {
+        assert!(p.diff.tab.as_ref().unwrap().request().is_none());
+        assert!(!p.diff_partial_ok());
+        assert_eq!(
+            p.documents[0].editor.read(cx).text().to_string(),
+            "unsaved\n"
+        );
+    });
+    std::fs::write(&path, before.replace("original", "updated")).unwrap();
+    let refresh = |cx: &mut TestAppContext| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            this.update(cx, |p, cx| p.refresh(window, cx));
+        })
+        .unwrap();
+    };
+    refresh(cx);
+    settle(cx, None, |cx| shows(cx, "updated"));
+    f.git(&["mv", "after.txt", "before.txt"]);
+    std::fs::write(f.0.join("before.txt"), &before).unwrap();
+    f.git(&["add", "before.txt"]);
+    f.git(&["commit", "-qm", "back to original"]);
+    refresh(cx);
+    settle(cx, None, |cx| {
+        this.read_with(cx, |p, _| {
+            let Panel::Worktree {
+                base: current,
+                files,
+                ..
+            } = &p.diff.review.comparison.panel
+            else {
+                return false;
+            };
+            *current == base && files.is_empty() && p.diff.doc.is_none() && !p.diff.loading
+        })
+    });
+    this.read_with(cx, |p, _| {
+        assert!(p.diff.review.comparison.status.is_empty())
+    });
+}
+
+#[gpui_kit::test]
+async fn worktree_comparison_rejects_late_results_and_reports_git_errors(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let f = Fixture::new("worktree-race");
+    for path in ["a.txt", "b.txt"] {
+        std::fs::write(f.0.join(path), "base\n").unwrap();
+    }
+    f.commit("base");
+    let base = f.git(&["rev-parse", "HEAD"]);
+    std::fs::write(f.0.join("a.txt"), "first\n").unwrap();
+    std::fs::remove_file(f.0.join("b.txt")).unwrap();
+    let (handle, this) = open(cx, f.0.clone());
+    let compare = |base: String, cx: &mut TestAppContext| {
+        cx.update_window(handle.into(), |_, window, cx| {
+            this.update(cx, |p, cx| {
+                let repo = p.groups[0].repo.id.clone();
+                p.compare_with_worktree(&repo, base, window, cx);
+            });
+        })
+        .unwrap();
+    };
+    compare("0".repeat(40), cx);
+    settle(cx, None, |cx| {
+        this.read_with(cx, |p, _| {
+            p.diff.review.comparison.status.starts_with("比较失败")
+        })
+    });
+    compare(base, cx);
+    settle(cx, Some(handle), |cx| {
+        this.read_with(cx, |p, _| {
+            p.diff
+                .review
+                .comparison
+                .files()
+                .is_some_and(|files| files.len() == 2)
+        })
+    });
+    cx.simulate_window_resize(handle.into(), size(px(850.), px(650.)));
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.viewport_size().width, px(850.));
+        assert!(window.find("worktree-refresh").bounds().right() <= window.viewport_size().width);
+        window.click(("revision-file", 0usize), cx);
+        window.render_frame(cx);
+        window.click(("revision-file", 1usize), cx);
+        this.update(cx, |p, cx| {
+            let id = p.groups[0].repo.id.clone();
+            p.refresh_worktree_comparison(&id, window, cx);
+        });
+    })
+    .unwrap();
+    settle(cx, Some(handle), |cx| {
+        this.read_with(cx, |p, _| {
+            p.diff
+                .tab
+                .as_ref()
+                .is_some_and(|tab| tab.path.ends_with("b.txt"))
+                && !p.diff.loading
+        })
+    });
+    this.read_with(cx, |p, _| {
+        let doc = p.diff.doc.as_ref().unwrap();
+        assert!(doc.old.text.contains("base"));
+        assert!(doc.new.text.is_empty());
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("revision-file", 0usize), cx);
+        window.render_frame(cx);
+        window.click("comparison-panel-close", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    this.read_with(cx, |p, _| {
+        assert!(!p.diff.review.comparison.open);
+        assert!(p.diff.tab.as_ref().unwrap().path.ends_with("b.txt"));
+    });
 }
 
 #[gpui_kit::test]

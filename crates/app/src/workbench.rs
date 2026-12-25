@@ -2565,6 +2565,7 @@ impl Workbench {
     /// Clears a completed preview without cancelling a newer request to open a file.
     fn dismiss_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_image_diff(window);
+        self.diff.review.comparison.close_worktree();
         self.diff_pinned = false;
         self.diff.cancel.store(true, Ordering::Relaxed);
         self.diff.generation += 1;
