@@ -934,6 +934,65 @@ async fn branch_shares_the_repository_title_line(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(repo.parent().unwrap());
 }
 
+/// Regression: the commit box once moved to a single footer that followed the selected
+/// repository; every expanded repository keeps its own box under its header instead.
+#[gpui_kit::test]
+async fn scm_every_repository_keeps_its_own_commit_box(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let first = fixture("draft-switch", 0);
+    let root = first.parent().unwrap();
+    let second = root.join("other");
+    git(root, &["init", "-q", "other"]);
+    std::fs::write(first.join("a.txt"), "first\n").unwrap();
+    std::fs::write(second.join("a.txt"), "second\n").unwrap();
+    let (handle, this) = open(cx, root.to_path_buf());
+    show_scm(cx, &this);
+    cx.update_window(handle.into(), |_, window, cx| {
+        let group = |path: &std::path::Path| {
+            this.read(cx)
+                .groups
+                .iter()
+                .position(|g| g.repo.worktree == path)
+                .unwrap()
+        };
+        let (a, b) = (group(&first), group(&second));
+        window.render_frame(cx);
+        for g in [a, b] {
+            let header = window.find(("scm-repo-name", g)).bounds();
+            let composer = window.find(("scm-composer", g)).bounds();
+            assert!(composer.top() >= header.bottom());
+            assert!(window.find(("scm-repo-commit", g)).visible());
+        }
+        // Typing needs no prior selection: focus each box directly and both drafts survive.
+        for (g, draft) in [(a, "draft A"), (b, "draft B")] {
+            this.read(cx).groups[g]
+                .commit_input
+                .focus_handle(cx)
+                .focus(window, cx);
+            window.input(draft, cx);
+        }
+        window.render_frame(cx);
+        for (g, draft) in [(a, "draft A"), (b, "draft B")] {
+            assert!(window.find(("scm-composer", g)).visible());
+            assert_eq!(
+                this.read(cx).groups[g]
+                    .commit_input
+                    .read(cx)
+                    .value()
+                    .as_str(),
+                draft
+            );
+        }
+        window.click(("scm-repo-fold", b), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("scm-composer", b)).is_none());
+        assert!(window.find(("scm-composer", a)).visible());
+    })
+    .unwrap();
+    assert!(!cx.has_pending_prompt());
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[gpui_kit::test]
 async fn empty_commit_reveals_and_focuses_its_message(cx: &mut TestAppContext) {
     cx.executor().allow_parking();

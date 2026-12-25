@@ -452,7 +452,7 @@ fn decoration(change: &workspace_editor_git::Change) -> Decoration {
 #[derive(Clone)]
 enum Row {
     Group(usize),
-    /// The repository's commit message box and 提交 button.
+    /// The repository's commit message box, under its header.
     Commit(usize),
     Heading(usize, DiffSide, usize),
     File(usize, usize, DiffSide, usize),
