@@ -151,9 +151,12 @@ impl Workbench {
 
     pub(super) fn diff_visible_row(&self, source: usize, inline: bool) -> usize {
         self.diff_display_rows(inline).map_or(source, |rows| {
-            rows.iter()
-                .position(|row| row.source >= source || row.folded.is_some_and(|end| source < end))
-                .unwrap_or(rows.len().saturating_sub(1))
+            // Rows and their exclusive fold ends stay in source order. The ruler maps
+            // both ends of every block, so a scan here would be quadratic per frame.
+            rows.partition_point(|row| {
+                row.source < source && row.folded.is_none_or(|end| end <= source)
+            })
+            .min(rows.len().saturating_sub(1))
         })
     }
 
@@ -1055,37 +1058,61 @@ impl Workbench {
                 block
             })
             .collect();
+        // One layout node and one hit target, independent of the number of changes.
+        // Keep the original block order: on overlapping marks, the last painted wins.
+        let bounds = Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+        let painted = bounds.clone();
+        let blocks = Rc::new(blocks);
+        let marks = blocks.clone();
+        let rect = move |frame: Bounds<Pixels>, block: &Block| {
+            let y = frame.size.height * (block.start as f32 / total);
+            let height = (frame.size.height * ((block.end - block.start) as f32 / total))
+                .max(theme::DIFF_RULER_MIN);
+            Bounds::new(
+                point(frame.left(), frame.top() + y),
+                size(frame.size.width, height),
+            )
+        };
+        let ruler = canvas(
+            |_, _, _| (),
+            move |frame, _, window, _| {
+                painted.set(frame);
+                for block in marks.iter() {
+                    let color = match block.kind {
+                        BlockKind::Added => colors.added,
+                        BlockKind::Removed => colors.deleted,
+                        BlockKind::Modified => colors.modified,
+                    };
+                    window.paint_quad(fill(rect(frame, block), color));
+                }
+            },
+        )
+        .size_full();
         div()
-            .relative()
+            .id("diff-ruler")
+            .test_support()
             .w(theme::DIFF_RULER)
             .h_full()
             .flex_shrink_0()
+            .px_1()
+            .overflow_hidden()
             .border_l_1()
             .border_color(colors.border)
             .bg(colors.editor)
-            .children(blocks.into_iter().enumerate().map(|(i, block)| {
-                let color = match block.kind {
-                    BlockKind::Added => colors.added,
-                    BlockKind::Removed => colors.deleted,
-                    BlockKind::Modified => colors.modified,
-                };
-                div()
-                    .id(("diff-ruler", i))
-                    .absolute()
-                    .left_1()
-                    .right_1()
-                    .top(relative(block.start as f32 / total))
-                    .h(relative((block.end - block.start) as f32 / total))
-                    .min_h(theme::DIFF_RULER_MIN)
-                    .bg(color)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.diff.change = Some(i);
-                        this.diff
-                            .scroll
-                            .scroll_to_item_strict(block.start, ScrollStrategy::Center);
-                        cx.notify();
-                    }))
+            .child(ruler)
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                let frame = bounds.get();
+                let y = event.position().y;
+                let end = blocks.partition_point(|block| rect(frame, block).top() <= y);
+                if let Some(i) = end.checked_sub(1)
+                    && y < rect(frame, &blocks[i]).bottom()
+                {
+                    this.diff.change = Some(i);
+                    this.diff
+                        .scroll
+                        .scroll_to_item_strict(blocks[i].start, ScrollStrategy::Center);
+                    cx.notify();
+                }
             }))
             .into_any_element()
     }

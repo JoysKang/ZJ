@@ -3,7 +3,7 @@ use super::super::test_support::{open_window, settle};
 use super::*;
 #[allow(unused_imports)]
 use core::prelude::v1::test;
-use gpui_kit::{TestAppContext, test::TestAppContextExt, test::TestWindowExt};
+use gpui_kit::{InputEvent as _, TestAppContext, test::TestAppContextExt, test::TestWindowExt};
 
 #[gpui_kit::test]
 async fn diff_selection_partial_first_row_does_not_highlight_unselected_prefix(
@@ -129,12 +129,13 @@ async fn a_fresh_diff_folds_unchanged_regions(cx: &mut TestAppContext) {
 async fn a_folded_diff_opens_at_its_first_change(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let (handle, this) = open_window(cx, None, crate::settings::Settings::default());
-    let mut old = String::new();
+    // text_patch coalesces the middle of a file this large. Keep 40 distinct marks.
+    let mut patch = String::from("--- a/first.txt\n+++ b/first.txt\n@@ -1,4040 +1,4040 @@\n");
     for n in 0..40 {
-        old.push_str(&"context\n".repeat(100));
-        old.push_str(&format!("old_{n}();\n"));
+        patch.push_str(&" context\n".repeat(100));
+        patch.push_str(&format!("-old_{n}();\n+new_{n}();\n"));
     }
-    let patch: Arc<str> = crate::save::text_patch(&old, &old.replace("old_", "new_")).into();
+    let patch: Arc<str> = patch.into();
     cx.update_window(handle.into(), |_, window, cx| {
         this.update(cx, |p, cx| {
             p.show_diff_tab(
@@ -168,6 +169,58 @@ async fn a_folded_diff_opens_at_its_first_change(cx: &mut TestAppContext) {
         );
         assert_eq!(p.diff.change, Some(0));
     });
+    cx.update_window(handle.into(), |_, window, cx| {
+        let bounds = window.find("diff-ruler").bounds();
+        let p = this.read(cx);
+        // Include folded source rows, the exclusive end of each fold and the EOF clamp.
+        for inline in [false, true] {
+            let rows = p.diff_display_rows(inline).unwrap();
+            for source in 0..=rows.last().unwrap().source + 1 {
+                let expected = rows
+                    .iter()
+                    .position(|row| {
+                        row.source >= source || row.folded.is_some_and(|end| source < end)
+                    })
+                    .unwrap_or(rows.len() - 1);
+                assert_eq!(p.diff_visible_row(source, inline), expected);
+            }
+        }
+        let rows = p.diff_display_rows(p.diff_is_inline()).unwrap();
+        let target = p.diff_change_starts()[20];
+        let y = bounds.top() + bounds.size.height * (target as f32 / rows.len() as f32);
+        // Click the gap above the mark first, then the mark itself.
+        for (offset, expected) in [
+            (-theme::DIFF_RULER_MIN, 0),
+            (theme::DIFF_RULER_MIN / 2., 20),
+        ] {
+            let position = point(bounds.center().x, y + offset);
+            window.dispatch_event(
+                MouseDownEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.dispatch_event(
+                MouseUpEvent {
+                    button: MouseButton::Left,
+                    position,
+                    modifiers: Modifiers::default(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+                cx,
+            );
+            window.render_frame(cx);
+            assert_eq!(this.read(cx).diff.change, Some(expected));
+        }
+        assert!(this.read(cx).diff.visible_top_row() > 0);
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]
