@@ -78,6 +78,10 @@ impl Workbench {
                 .map(|doc| doc.path.clone()),
             Pane::Diff => self.diff.tab.as_ref().map(|diff| diff.path.clone()),
             Pane::Graph => self.graph.as_ref().map(|graph| graph.repo.worktree.clone()),
+            Pane::Combined => self
+                .combined
+                .as_ref()
+                .map(|combined| combined.repo.worktree.clone()),
             Pane::Large => self.large.as_ref().map(|large| large.path.clone()),
             Pane::Image(id) => self
                 .images
@@ -206,6 +210,7 @@ impl Workbench {
             Pane::Document(id) => self.close_document(id, window, cx),
             Pane::Diff => self.close_preview(window, cx),
             Pane::Graph => self.close_graph(window, cx),
+            Pane::Combined => self.close_combined(window, cx),
             Pane::Large => self.close_large(window, cx),
             Pane::Image(id) => self.close_image(id, window, cx),
             Pane::SavedDiff(id) => self.close_saved_diff(id, window, cx),
@@ -280,6 +285,9 @@ impl Workbench {
                     }
                     if keep != Pane::Diff && this.diff.tab.is_some() {
                         this.close_preview(window, cx);
+                    }
+                    if keep != Pane::Combined && this.combined.is_some() {
+                        this.close_combined(window, cx);
                     }
                     if keep != Pane::Graph && this.graph.is_some() {
                         this.close_graph(window, cx);

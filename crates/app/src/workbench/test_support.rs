@@ -16,7 +16,8 @@ pub(crate) fn install_globals(cx: &mut App, settings: Settings) -> DocumentOwner
     gpui_kit::init(cx);
     cx.set_app_identity("local.zj.editor", "ZJ");
     cx.set_global(settings);
-    cx.set_global(crate::watch::WatchService::default());
+    // Real FSEvents, but `wait` delivers the wakeups from the test thread (see `watch.rs`).
+    cx.set_global(crate::watch::WatchService::manual_wakeups());
     let documents: DocumentOwners = Rc::new(RefCell::new(Default::default()));
     cx.set_global(OpenDocuments(documents.clone()));
     documents
@@ -99,6 +100,11 @@ pub(super) fn wait(
         if let Some(advance) = advance {
             cx.executor().advance_clock(advance);
         }
+        cx.update(|cx| {
+            if let Some(watch) = cx.try_global::<crate::watch::WatchService>() {
+                watch.wake_pending();
+            }
+        });
         cx.run_until_parked();
         if let Some(window) = window {
             cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))

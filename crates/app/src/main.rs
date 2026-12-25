@@ -1,4 +1,5 @@
 mod assets;
+mod cli;
 mod conflicts;
 mod diff_doc;
 mod diff_syntax;
@@ -51,7 +52,7 @@ pub(crate) struct Startup {
     tabs: Vec<PathBuf>,
     active: Option<PathBuf>,
     /// Files from the command line, read now.
-    open: Vec<PathBuf>,
+    open: Vec<cli::Target>,
     saved: Option<session::SavedWindow>,
 }
 
@@ -93,8 +94,8 @@ fn open_workspace(
             if !startup.tabs.is_empty() || startup.active.is_some() {
                 workbench.restore_tabs(startup.tabs, startup.active, window, cx);
             }
-            for path in startup.open {
-                workbench.open_now(path, window, cx);
+            for target in startup.open {
+                workbench.open_target(target, window, cx);
             }
             workbench
         })
@@ -170,19 +171,21 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
             windows = Some(count);
         } else if arg == "--help" {
             println!(
-                "ZJ [--windows 1..5] [工作区根目录 | 文件 ...]\n项目查看与 Diff 工具：多仓库源代码管理、并排 / 内联 Diff、文件编辑与保存。\n文件在包含它的工作区窗口里打开，否则在第一个窗口。"
+                "ZJ [--windows 1..5] [工作区根目录 | 文件 ...]\nZJ [工作区根目录] 文件:行[:列]  （从 1 开始）\nZJ [工作区根目录] --diff 左文件 右文件\n文件在包含它的工作区窗口里打开，否则在第一个窗口。"
             );
             return Ok(());
-        } else {
-            let path = std::fs::canonicalize(PathBuf::from(arg))?;
-            if path.is_dir() {
-                roots.push(path);
-            } else if path.is_file() {
-                files.push(path);
-            } else {
-                return Err("参数必须是目录或文件".into());
-            }
+        } else if arg == "--diff" {
+            files.push(cli::diff_args(&mut args)?);
+        } else if let Some(target) = cli::path_arg(arg, &mut roots)? {
+            files.push(target);
         }
+    }
+    if files.len() > 1
+        && files
+            .iter()
+            .any(|target| !matches!(target, cli::Target::File(_)))
+    {
+        return Err("按行列打开或 --diff 时请只指定一个定位目标或一对比较文件".into());
     }
     // A launch without arguments (Dock, Finder) reopens the windows open at the last quit.
     let restored = if roots.is_empty() && files.is_empty() && windows.is_none() {
@@ -451,6 +454,7 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         cx.bind_keys(workbench::search_key_bindings());
         cx.bind_keys(workbench::explorer_key_bindings());
         cx.bind_keys(workbench::scm_key_bindings());
+        cx.bind_keys(workbench::diff_file_key_bindings());
         install_menus(cx);
         let documents: DocumentOwners = Rc::new(RefCell::new(Default::default()));
         cx.set_global(workbench::OpenDocuments(documents.clone()));
@@ -466,11 +470,11 @@ fn main() -> std::result::Result<(), Box<dyn std::error::Error>> {
         cx.on_action(move |_: &workbench::NewWindow, cx| open_empty_window(empty.clone(), cx));
         let displays = display_bounds(cx);
         // Command-line files go to the window whose folder holds them, else the first.
-        let mut open: Vec<Vec<PathBuf>> = vec![Vec::new(); count];
+        let mut open: Vec<Vec<cli::Target>> = vec![Vec::new(); count];
         for file in files {
             let window = roots
                 .iter()
-                .position(|root| file.starts_with(root))
+                .position(|root| file.path().starts_with(root))
                 .unwrap_or(0);
             open[window].push(file);
         }

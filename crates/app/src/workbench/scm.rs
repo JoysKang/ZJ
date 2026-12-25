@@ -11,6 +11,7 @@ use super::{Row, Sidebar, Workbench, sidebar::chevron};
 use crate::{file_icons, theme};
 use gpui_kit::{
     assets::IconName,
+    base::TestSupportExt,
     component::{
         Disableable, Icon, Sizable,
         button::{Button, ButtonCustomVariant, ButtonVariants},
@@ -83,6 +84,15 @@ pub(super) fn count_badge(count: usize, color: Hsla) -> impl IntoElement {
         .text_color(color)
         .text_size(theme::TEXT_SECTION)
         .child(count.to_string())
+}
+
+/// Keep both counts inside the space reserved for the three hover buttons.
+fn compact_count(lines: usize) -> String {
+    match lines {
+        0..=999 => lines.to_string(),
+        1000..=999_999 => format!("{}k", lines / 1000),
+        _ => format!("{}M", lines / 1_000_000),
+    }
 }
 
 /// A menu item's click handler that runs `f` with the repository's current row, if it is
@@ -179,7 +189,7 @@ impl Workbench {
         });
         let has_head =
             status.is_some_and(|s| !matches!(s.oid.as_deref(), None | Some("(initial)")));
-        let commit_idle = idle;
+        let commit_idle = idle && self.review_nav.hidden(g).is_none();
         // Items run after the menu opened: find the repository again by id, not by row.
         let repo = self.groups[g].repo.id.clone();
         let refresh = view.clone();
@@ -271,6 +281,13 @@ impl Workbench {
                     .disabled(!idle)
                     .on_click(on_repo(&view, &repo, |this, g, window, cx| {
                         this.open_create_branch(g, window, cx)
+                    })),
+            )
+            .item(
+                PopupMenuItem::new("集中审阅更改")
+                    .disabled(!has_changes)
+                    .on_click(on_repo(&view, &repo, |this, g, window, cx| {
+                        this.open_combined(g, window, cx)
                     })),
             )
             .item(PopupMenuItem::new("比较引用／合并基点…").on_click(on_repo(
@@ -403,8 +420,7 @@ impl Workbench {
         }
     }
 
-    /// The repository filter, drawn in the sidebar header beside 「仓库」: a 20 px field with a
-    /// search icon, and Escape empties it and hands focus back to the list.
+    /// The filter temporarily replaces the mode selector in the same row.
     pub(super) fn scm_filter_field(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme::colors(cx);
         div()
@@ -478,6 +494,7 @@ impl Workbench {
             }))
             .size_full()
             .min_h_0()
+            .child(self.review_progress_bar(cx))
             .when_some(status_line, |view, line| {
                 let errors = !self.issues.is_empty();
                 // The error count is a real Button, so Tab reaches it and Enter or Space
@@ -519,6 +536,7 @@ impl Workbench {
                     cx.processor(|this, index: usize, _, cx| this.scm_row(index, cx)),
                 )
                 .flex_1()
+                .min_h_0()
                 .w_full(),
             )
             .into_any_element()
@@ -622,7 +640,8 @@ impl Workbench {
                 let counts = (behind > 0 || ahead > 0).then(|| format!("{behind}↓ {ahead}↑"));
                 (upstream, behind, counts)
             });
-        let commit_unavailable = self.scm_commit_unavailable(g);
+        let count = status.map(|_| self.review_nav.total(g)).filter(|&n| n > 0);
+        let done = self.review_nav.reviewed(g);
         let label = format!(
             "仓库 {name} · {}{}",
             error.as_deref().or(branch.as_deref()).unwrap_or_default(),
@@ -650,6 +669,8 @@ impl Workbench {
         let expanded = group.expanded;
         // The name owns the space the branch does not need; it truncates before the actions.
         let name_line = div()
+            .id(("scm-repo-name", g))
+            .test_support()
             .min_w_0()
             .flex_shrink(1.)
             .truncate()
@@ -659,6 +680,7 @@ impl Workbench {
             .font_weight(FontWeight::MEDIUM)
             .child(title_text);
         let pending = group.write_pending;
+        let commit_unavailable = self.scm_commit_unavailable(g);
         let commit_disabled = commit_unavailable.is_some();
         let commit_bg = if commit_disabled {
             colors.keycap
@@ -866,13 +888,51 @@ impl Workbench {
             .gap_1()
             .child(
                 div()
+                    .id(("scm-repo-fold", g))
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(format!(
+                        "{}仓库 {name}",
+                        if expanded { "折叠" } else { "展开" }
+                    ))
                     .h(theme::ROW_HEIGHT)
+                    .w(theme::TWISTY_WIDTH)
                     .flex()
                     .items_center()
                     .flex_shrink_0()
-                    .child(chevron(expanded, colors.muted)),
+                    .child(chevron(expanded, colors.muted))
+                    .on_click(cx.listener({
+                        let id = id.clone();
+                        move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(g) = this.group_of(&id) {
+                                this.groups[g].expanded = !this.groups[g].expanded;
+                                this.rebuild_rows();
+                                cx.notify();
+                            }
+                        }
+                    })),
             )
             .child(name_line)
+            .when_some(count, |row, n| {
+                row.child(
+                    div()
+                        .id(("scm-repo-count", g))
+                        .test_support()
+                        .flex_shrink_0()
+                        .aria_label(format!("{n} 个变更文件，已阅 {done}"))
+                        .rounded(theme::RADIUS)
+                        .bg(colors.keycap)
+                        .px_1()
+                        .text_size(theme::TEXT_SECTION)
+                        .text_color(if done == n {
+                            colors.added
+                        } else {
+                            colors.muted
+                        })
+                        .child(format!("{done}/{n}")),
+                )
+            })
             .when(has_status, |left| left.child(status_items));
         v_flex()
             .id(("scm-row", index))
@@ -912,21 +972,29 @@ impl Workbench {
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let Some(group) = this.groups.get_mut(g) else {
-                    return;
-                };
-                group.expanded = !group.expanded;
-                this.scm_repo = Some(group.repo.id.clone());
-                this.rebuild_rows();
-                cx.notify();
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let Some(g) = this.group_of(&id) else { return };
+                if cx.global::<crate::settings::Settings>().combined_review {
+                    if !this.groups[g].expanded {
+                        this.groups[g].expanded = true;
+                        this.rebuild_rows();
+                    }
+                    this.open_combined(g, window, cx);
+                } else {
+                    this.groups[g].expanded = !this.groups[g].expanded;
+                    this.scm_repo = Some(id.clone());
+                    this.rebuild_rows();
+                    cx.notify();
+                }
             }))
             .into_any_element()
     }
 
     pub(super) fn scm_commit_unavailable(&self, g: usize) -> Option<&'static str> {
         let group = &self.groups[g];
-        if group.write_pending {
+        if self.review_nav.hidden(g).is_some() {
+            Some("请切回全部，核对被筛选隐藏的文件后再提交")
+        } else if group.write_pending {
             Some("Git 操作进行中，请稍候")
         } else {
             match &group.status {
@@ -959,6 +1027,8 @@ impl Workbench {
             .replace(SINGLE_LINE, "⏎");
         let pending = group.write_pending;
         v_flex()
+            .id(("scm-composer", g))
+            .test_support()
             .w_full()
             .pl(theme::ROW_INSET + theme::ICON_SIZE + theme::ROW_INSET)
             .pr_1()
@@ -1017,6 +1087,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = theme::colors(cx);
+        let filtered = self.review_nav.hidden(g).is_some();
         let toggle = self.scm_paths(g, None, side);
         let discard = matches!(side, DiffSide::Worktree)
             .then(|| self.scm_discard(g, None))
@@ -1065,6 +1136,7 @@ impl Workbench {
                         actions.child(
                             action(("scm-discard-all", g), IconName::Undo2, "放弃所有更改", cx)
                                 .disabled(discard.is_none())
+                                .when(filtered, |b| b.tooltip("请切回全部后再批量放弃"))
                                 .when(pending, |button| button.tooltip("Git 操作进行中，请稍候"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
@@ -1082,6 +1154,7 @@ impl Workbench {
                         actions.child(
                             action(("scm-all", g * 2 + side as usize), icon, label, cx)
                                 .disabled(toggle.is_none())
+                                .when(filtered, |b| b.tooltip("请切回全部后再批量操作"))
                                 .when(pending, |button| button.tooltip("Git 操作进行中，请稍候"))
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
@@ -1399,20 +1472,43 @@ impl Workbench {
         } else {
             file_path.display().to_string()
         };
-        // The row whose diff is open is selected, as in VS Code.
-        let selected = self.diff.tab.as_ref().is_some_and(|diff| {
-            diff.path == file_path
-                && match diff.request().map(|request| &request.operation) {
-                    Some(workspace_editor_git::Operation::Diff { side: open, .. }) => {
-                        matches!(
-                            (open, side),
-                            (DiffSide::Staged, DiffSide::Staged)
-                                | (DiffSide::Worktree, DiffSide::Worktree)
-                        )
+        let reviewed = self.review_nav.progress_for(g, i);
+        let section = self.review_section(g, i, side);
+        let open_diff = self
+            .diff
+            .tab
+            .as_ref()
+            .and_then(super::DiffTab::request)
+            .is_some_and(|request| {
+                request.repo.id == self.groups[g].repo.id
+                    && !conflicted
+                    && match &request.operation {
+                        workspace_editor_git::Operation::Diff {
+                            side: open,
+                            path,
+                            original_path,
+                        } => {
+                            matches!(open, DiffSide::Staged) == matches!(side, DiffSide::Staged)
+                                && change.kind != ChangeKind::Untracked
+                                && change.path == *path
+                                && change.original_path == *original_path
+                        }
+                        workspace_editor_git::Operation::UntrackedDiff { path } => {
+                            change.kind == ChangeKind::Untracked && change.path == *path
+                        }
+                        _ => false,
                     }
-                    Some(workspace_editor_git::Operation::UntrackedDiff { .. }) => true,
-                    _ => false,
-                }
+            });
+        let selected = if self.active == super::Pane::Combined {
+            self.reviewing_row(g, i, side)
+        } else {
+            open_diff
+        };
+        // Only display data already obtained for this exact side. No per-row Git queries.
+        let stats = self.review_stats(g, i, side).or_else(|| {
+            let doc = self.diff.doc.as_ref()?;
+            (open_diff && !self.diff.loading && !self.diff.stale && doc.added + doc.removed > 0)
+                .then_some((doc.added, doc.removed))
         });
         let untracked = change.kind == ChangeKind::Untracked;
         // The row the keyboard is on, so Tab into the panel and ↑ / ↓ have something to show.
@@ -1436,17 +1532,106 @@ impl Workbench {
         let open_file = file_path.clone();
         let select_repo = self.groups[g].repo.id.clone();
         let select_path = change.path.clone();
-        base.pl(theme::TREE_BASE + theme::TREE_STEP * (depth + 1) as f32)
-            .child(div().w(theme::TWISTY_WIDTH).flex_shrink_0())
+        let action_slot = h_flex()
+            .relative()
+            .flex_shrink_0()
+            .justify_end()
+            .when(stats.is_some(), |slot| slot.min_w(theme::ROW_HEIGHT * 3.))
+            .child(
+                hover_actions(hover.clone())
+                    .id(("scm-file-actions", index))
+                    .child(
+                        action(("scm-open", index), IconName::File, "打开文件", cx).on_click(
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.scm_open_file(&open_file, window, cx);
+                            }),
+                        ),
+                    )
+                    .when_some(discard, |actions, request| {
+                        actions.child(
+                            action(("scm-discard", index), IconName::Undo2, discard_label, cx)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.request_git_write(request.clone(), window, cx);
+                                })),
+                        )
+                    })
+                    .when_some(toggle, |actions, request| {
+                        actions.child(
+                            action(("scm-stage", index), toggle_icon, toggle_label, cx).on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.request_git_write(request.clone(), window, cx);
+                                }),
+                            ),
+                        )
+                    })
+                    .map(|actions| {
+                        #[cfg(test)]
+                        let actions = {
+                            use gpui_kit::test::TestSupportExt;
+                            actions.test_support()
+                        };
+                        actions
+                    }),
+            )
+            .when_some(stats, |slot, (added, removed)| {
+                slot.child(
+                    h_flex()
+                        .absolute()
+                        .right_0()
+                        .h_full()
+                        .gap_1()
+                        .id(("scm-stats", index))
+                        .test_support()
+                        .aria_label(format!("新增 {added} 行，删除 {removed} 行"))
+                        .group_hover(hover, |stats| stats.invisible())
+                        .text_size(theme::TEXT_SECTION)
+                        .when(added != 0, |row| {
+                            row.child(
+                                div()
+                                    .text_color(if selected {
+                                        colors.selected_fg
+                                    } else {
+                                        colors.added
+                                    })
+                                    .child(format!("+{}", compact_count(added))),
+                            )
+                        })
+                        .when(removed != 0, |row| {
+                            row.child(
+                                div()
+                                    .text_color(if selected {
+                                        colors.selected_fg
+                                    } else {
+                                        colors.deleted
+                                    })
+                                    .child(format!("−{}", compact_count(removed))),
+                            )
+                        }),
+                )
+            });
+        base.test_support()
+            .pl(theme::TREE_BASE + theme::TREE_STEP * (depth + 1) as f32)
+            .child(div().w(theme::TWISTY_WIDTH).flex_shrink_0()
+                .when_some(section, |slot, section| slot.child(self.review_tree_mark(index, section, reviewed, cx)))
+                .when(reviewed && section.is_none(), |slot| {
+                slot.child(div().id(("scm-reviewed", index)).test_support().aria_label("当前磁盘文件已审阅")
+                    .child(Icon::new(IconName::Check).size(theme::SMALL_ICON_SIZE)
+                        .text_color(if selected { colors.selected_fg } else { colors.added })))
+            }))
             .role(Role::Button)
+            .aria_selected(selected)
             .aria_label(format!(
-                "{} · {} · {}",
+                "{} · {} · {}{}",
                 match side {
                     DiffSide::Staged => "暂存的更改",
                     DiffSide::Worktree => "更改",
                 },
                 self.groups[g].repo.worktree.display(),
-                change.path.display()
+                change.path.display(),
+                if reviewed { " · 当前磁盘文件已审阅" } else { "" }
             ))
             .when(selected, |row| {
                 row.bg(colors.selected).text_color(colors.selected_fg)
@@ -1495,43 +1680,7 @@ impl Workbench {
                     .child(name),
             )
             .child(
-                hover_actions(hover)
-                    .id(("scm-file-actions", index))
-                    .child(
-                        action(("scm-open", index), IconName::File, "打开文件", cx).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.scm_open_file(&open_file, window, cx);
-                            }),
-                        ),
-                    )
-                    .when_some(discard, |actions, request| {
-                        actions.child(
-                            action(("scm-discard", index), IconName::Undo2, discard_label, cx)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.request_git_write(request.clone(), window, cx);
-                                })),
-                        )
-                    })
-                    .when_some(toggle, |actions, request| {
-                        actions.child(
-                            action(("scm-stage", index), toggle_icon, toggle_label, cx).on_click(
-                                cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.request_git_write(request.clone(), window, cx);
-                                }),
-                            ),
-                        )
-                    })
-                    .map(|actions| {
-                        #[cfg(test)]
-                        let actions = {
-                            use gpui_kit::test::TestSupportExt;
-                            actions.test_support()
-                        };
-                        actions
-                    }),
+                action_slot,
             )
             .child(
                 div()
@@ -1555,7 +1704,13 @@ impl Workbench {
             .tooltip(move |window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)
             })
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                let Some(g) = this.group_of(&select_repo) else { return };
+                let Some(Ok(status)) = &this.groups[g].status else { return };
+                // A refresh between paint and click can reorder paths or change sides.
+                let matches = |c: &workspace_editor_git::Change| c.path == select_path && super::in_change_group(c, side);
+                let Some(i) = (status.changes.get(i).is_some_and(matches)).then_some(i)
+                    .or_else(|| status.changes.iter().position(matches)) else { return };
                 this.scm_select_target(
                     ScmSelection {
                         repo: select_repo.clone(),
@@ -1564,7 +1719,11 @@ impl Workbench {
                     },
                     cx,
                 );
-                this.open_diff(g, i, side, window, cx);
+                if event.click_count() >= 2 || !cx.global::<crate::settings::Settings>().combined_review {
+                    this.open_diff(g, i, side, window, cx);
+                } else {
+                    this.review_change(g, i, side, window, cx);
+                }
             }))
             .context_menu(move |menu, _, _| {
                 let view = weak.clone();
@@ -1599,17 +1758,25 @@ impl Workbench {
     /// The row keys belong to the list itself. A button inside the panel keeps its own
     /// Enter and Space, so a focused control is never answered by the list instead.
     fn scm_keys_here(&self, window: &Window) -> bool {
-        self.sidebar == Sidebar::SourceControl && self.scm_focus.is_focused(window)
+        self.sidebar == Sidebar::SourceControl
+            && self.active != super::Pane::Combined
+            && !self.review_hides_sidebar(window)
+            && self.scm_focus.is_focused(window)
     }
 
     /// Escape in the repository filter: empty it, show every repository again and hand the
     /// focus back to the sidebar.
-    fn scm_clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn scm_clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.scm_filter_open = false;
         self.scm_filter
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.scm_filter_query.clear();
         self.rebuild_rows();
-        self.scm_focus.focus(window, cx);
+        if self.using_review_queue() {
+            self.focus_review(window, cx);
+        } else {
+            self.scm_focus.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -1650,6 +1817,7 @@ impl Workbench {
     /// A click: remember the row without taking the focus away from where the click puts it.
     /// The target comes from what was painted, not from a row index a rebuild may have moved.
     fn scm_select_target(&mut self, target: ScmSelection, cx: &mut Context<Self>) {
+        self.scm_repo = Some(target.repo.clone());
         self.scm_selected = Some(target);
         cx.notify();
     }
@@ -1658,6 +1826,7 @@ impl Workbench {
         let Some(target) = self.scm_target(index) else {
             return;
         };
+        self.scm_repo = Some(target.repo.clone());
         self.scm_selected = Some(target);
         self.scm_list.scroll_to_reveal_item(index);
         self.scm_focus.focus(window, cx);
@@ -1719,11 +1888,22 @@ impl Workbench {
         }
     }
 
-    /// ⇧⌃G and the palette: show the Source Control view with the first file ready for keys.
+    /// ⇧⌃G and the palette: focus the active review or Git operations panel.
     pub(super) fn focus_source_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar = Sidebar::SourceControl;
         self.sidebar_visible = true;
+        self.enter_review(window, cx);
         self.remember_layout(true, cx);
+        if self.using_review_queue() {
+            self.restore_review_sidebar(window, cx);
+            self.focus_review(window, cx);
+            cx.notify();
+            return;
+        }
+        self.focus_git_operations(window, cx);
+    }
+
+    pub(super) fn focus_git_operations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.scm_selected_index().is_none()
             && let Some(index) =
                 (0..self.rows.len()).find(|&index| self.scm_target(index).is_some())

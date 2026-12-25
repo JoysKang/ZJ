@@ -11,12 +11,16 @@ use gpui_kit::{
 };
 use std::collections::BTreeSet;
 
+mod viewport;
+use viewport::{ZOOM_STEP, Zoom};
+
 pub(super) struct ImageTab {
     pub id: DocumentId,
     pub path: PathBuf,
     pub decoded: Decoded,
     pub zoom: Option<f32>,
     scroll: ScrollHandle,
+    drag: Option<Point<Pixels>>,
     generation: u64,
     task: Option<Task<()>>,
     pub error: Option<String>,
@@ -80,7 +84,7 @@ impl Workbench {
                     }
                     let id = DocumentId::allocate();
                     this.pending_tabs.retain(|pending| *pending != path);
-                    this.images.push(ImageTab { id, path, decoded, zoom: None, scroll: ScrollHandle::new(), generation: 0, task: None, error: None });
+                    this.images.push(ImageTab { id, path, decoded, zoom: None, scroll: ScrollHandle::new(), drag: None, generation: 0, task: None, error: None });
                     this.show_pane(Pane::Image(id), window, cx);
                     Ok(id)
                 });
@@ -183,29 +187,6 @@ impl Workbench {
         }
     }
 
-    pub(super) fn image_zoom(&mut self, id: DocumentId, zoom: Option<f32>, cx: &mut Context<Self>) {
-        if let Some(image) = self.images.iter_mut().find(|image| image.id == id) {
-            // Keep at least one pixel on the longer edge, without enlarging a fitted image.
-            let minimum = (1. / image.decoded.width.max(image.decoded.height) as f32).min(0.1);
-            image.zoom = zoom.map(|zoom| zoom.clamp(minimum, 8.));
-            image.scroll.set_offset(point(px(0.), px(0.)));
-            cx.notify();
-        }
-    }
-
-    fn image_step_zoom(&mut self, id: DocumentId, factor: f32, cx: &mut Context<Self>) {
-        let Some(image) = self.images.iter().find(|image| image.id == id) else {
-            return;
-        };
-        let bounds = image.scroll.bounds().size;
-        let fit = (f32::from(bounds.width) / image.decoded.width as f32)
-            .min(f32::from(bounds.height) / image.decoded.height as f32);
-        let zoom = image.zoom.unwrap_or(fit);
-        if zoom > 0. {
-            self.image_zoom(id, Some(zoom * factor), cx);
-        }
-    }
-
     pub(super) fn render_image(&self, id: DocumentId, cx: &mut Context<Self>) -> AnyElement {
         let Some(image) = self.images.iter().find(|image| image.id == id) else {
             return div().into_any_element();
@@ -234,32 +215,36 @@ impl Workbench {
                     .ghost()
                     .xsmall()
                     .label("适应窗口")
-                    .on_click(cx.listener(move |this, _, _, cx| this.image_zoom(id, None, cx))),
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.image_zoom(id, Zoom::Fit, None, cx)),
+                    ),
             )
             .child(
                 Button::new("image-original")
                     .ghost()
                     .xsmall()
                     .label("100%")
-                    .on_click(cx.listener(move |this, _, _, cx| this.image_zoom(id, Some(1.), cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.image_zoom(id, Zoom::Original, None, cx)
+                    })),
             )
             .child(
                 Button::new("image-zoom-out")
                     .ghost()
                     .xsmall()
                     .label("缩小")
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.image_step_zoom(id, 1. / 1.25, cx)),
-                    ),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.image_zoom(id, Zoom::By(1. / ZOOM_STEP), None, cx)
+                    })),
             )
             .child(
                 Button::new("image-zoom-in")
                     .ghost()
                     .xsmall()
                     .label("放大")
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.image_step_zoom(id, 1.25, cx)),
-                    ),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.image_zoom(id, Zoom::By(ZOOM_STEP), None, cx)
+                    })),
             )
             .when(
                 image
@@ -279,14 +264,6 @@ impl Workbench {
                     )
                 },
             );
-        let pixels = img(image.decoded.image.clone()).object_fit(ObjectFit::Contain);
-        let pixels = match image.zoom {
-            None => pixels.size_full(),
-            Some(zoom) => pixels
-                .w(px(image.decoded.width as f32 * zoom))
-                .h(px(image.decoded.height as f32 * zoom))
-                .flex_shrink_0(),
-        };
         v_flex()
             .size_full()
             .min_h_0()
@@ -294,17 +271,7 @@ impl Workbench {
             .when_some(image.error.as_ref(), |view, error| {
                 view.child(div().px_2().text_color(colors.muted).child(error.clone()))
             })
-            .child(
-                div()
-                    .id("image-canvas")
-                    .test_support()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .overflow_scroll()
-                    .track_scroll(&image.scroll)
-                    .child(pixels.id("image-pixels").test_support()),
-            )
+            .child(image.canvas(cx))
             .into_any_element()
     }
 }

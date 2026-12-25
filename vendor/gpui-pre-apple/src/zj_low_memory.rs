@@ -8,7 +8,8 @@
 //!   GPUs) is allocated on the first frame that draws a path, not on every resize, and dropped
 //!   after `PATH_TEXTURE_IDLE` without paths;
 //! - while the window can't be seen, the drawable pool and the path textures are given back
-//!   (and, when minimized or the app is hidden, the last presented frame too);
+//!   (and, when minimized or the app is hidden, the last presented frame too). A window that
+//!   stays occluded for `OCCLUSION_CONTENTS_IDLE` gives the last presented frame back as well;
 //! - one sprite atlas is shared by all windows instead of one per window;
 //! - a visible window that has not drawn for `SPARE_DRAWABLE_IDLE` gives back the spare
 //!   drawable; the presented one stays on screen (`IdleTrim`). The macOS window then also
@@ -38,6 +39,12 @@ pub const PATH_TEXTURE_IDLE: Duration = Duration::from_secs(10);
 /// idle most of the time; the spare is a full window-sized surface (29 MB at 3456 × 2168), and
 /// the next frame allocates one again.
 pub const SPARE_DRAWABLE_IDLE: Duration = Duration::from_secs(3);
+/// How long an occluded window keeps its last presented frame before giving that back too.
+/// Being covered by other windows is often momentary, and the frame is what is on screen if
+/// the window shows again in that time. After `OCCLUSION_CONTENTS_IDLE` fully covered, the
+/// frame is dropped (one window-sized IOSurface, 29 MB at 3456 × 2168) and re-presented when
+/// the window shows again. Minimized windows and hidden apps drop it at once.
+pub const OCCLUSION_CONTENTS_IDLE: Duration = Duration::from_secs(30);
 
 /// Whether a value of `ZJ_GPU_LOWMEM` leaves the low-memory mode on (the default).
 pub fn enabled_from(value: Option<&str>) -> bool {
@@ -167,6 +174,51 @@ impl Hidden {
     }
 }
 
+/// Decides when an occluded (but not minimized or hidden) window gives its last presented
+/// frame back. The window arms one one-shot check when it becomes occluded; every visibility
+/// change bumps a generation, so a check armed before a visible→hidden flip does nothing. The
+/// pure part only decides; the macOS window owns the actual `dispatch_after`.
+#[derive(Debug, Default)]
+pub struct OcclusionContents {
+    generation: u64,
+    since: Option<Instant>,
+    cleared: bool,
+}
+
+impl OcclusionContents {
+    /// The window became occluded. Returns the token to schedule the one-shot check with.
+    pub fn hidden(&mut self, now: Instant) -> u64 {
+        self.generation += 1;
+        self.since = Some(now);
+        self.cleared = false;
+        self.generation
+    }
+
+    /// The window became visible, or its contents were already dropped (minimized / app
+    /// hidden): a check armed earlier must leave the contents alone.
+    pub fn cancel(&mut self) {
+        self.generation += 1;
+        self.since = None;
+        self.cleared = true;
+    }
+
+    /// A check armed with `token` fired. Clears at most once per occluded period, only after
+    /// `OCCLUSION_CONTENTS_IDLE` and only if the window is still not visible.
+    pub fn should_clear(&mut self, token: u64, now: Instant, still_hidden: bool) -> bool {
+        if !still_hidden || self.cleared || token != self.generation {
+            return false;
+        }
+        let Some(since) = self.since else {
+            return false;
+        };
+        if now.saturating_duration_since(since) < OCCLUSION_CONTENTS_IDLE {
+            return false;
+        }
+        self.cleared = true;
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,5 +287,59 @@ mod tests {
         assert!(!Hidden::new(false, false).clears_contents());
         assert!(Hidden::new(true, false).clears_contents());
         assert!(Hidden::new(false, true).clears_contents());
+    }
+
+    #[test]
+    fn an_occluded_frame_goes_after_the_idle_delay_but_not_earlier() {
+        let start = Instant::now();
+        let mut contents = OcclusionContents::default();
+        let token = contents.hidden(start);
+        assert!(!contents.should_clear(token, start, true));
+        assert!(!contents.should_clear(token, start + OCCLUSION_CONTENTS_IDLE / 2, true));
+        // Still not visible at the deadline: the frame goes, once.
+        assert!(contents.should_clear(token, start + OCCLUSION_CONTENTS_IDLE, true));
+        assert!(!contents.should_clear(token, start + OCCLUSION_CONTENTS_IDLE * 2, true));
+    }
+
+    #[test]
+    fn a_check_fired_after_the_window_became_visible_does_nothing() {
+        let start = Instant::now();
+        let mut contents = OcclusionContents::default();
+        let token = contents.hidden(start);
+        contents.cancel();
+        assert!(!contents.should_clear(token, start + OCCLUSION_CONTENTS_IDLE, true));
+        // Even a stale check that reports "still hidden" must not clear: the window was
+        // visible in between, so this occlusion has its own deadline.
+        assert!(!contents.should_clear(token, start + OCCLUSION_CONTENTS_IDLE, false));
+    }
+
+    #[test]
+    fn a_visible_hidden_flip_starts_a_fresh_deadline() {
+        let mut contents = OcclusionContents::default();
+        let start = Instant::now();
+        let first = contents.hidden(start);
+        contents.cancel();
+        let second = contents.hidden(start + Duration::from_secs(10));
+        assert_ne!(first, second);
+        // The first timer fires 30 s after the first occlusion, too early for the second.
+        assert!(!contents.should_clear(first, start + OCCLUSION_CONTENTS_IDLE, true));
+        assert!(!contents.should_clear(
+            second,
+            start + Duration::from_secs(10) + OCCLUSION_CONTENTS_IDLE / 2,
+            true
+        ));
+        assert!(contents.should_clear(
+            second,
+            start + Duration::from_secs(10) + OCCLUSION_CONTENTS_IDLE,
+            true
+        ));
+    }
+
+    #[test]
+    fn a_visible_window_never_clears() {
+        let start = Instant::now();
+        let mut contents = OcclusionContents::default();
+        let token = contents.hidden(start);
+        assert!(!contents.should_clear(token, start + OCCLUSION_CONTENTS_IDLE, false));
     }
 }

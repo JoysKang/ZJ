@@ -89,6 +89,7 @@ pub(super) enum PendingScroll {
     /// The first change of the layout being built; resolved once its change list exists,
     /// so whitespace filtering and the chosen layout apply.
     FirstChange,
+    LastChange,
 }
 
 #[derive(Clone, Copy)]
@@ -150,9 +151,12 @@ impl Workbench {
 
     pub(super) fn diff_visible_row(&self, source: usize, inline: bool) -> usize {
         self.diff_display_rows(inline).map_or(source, |rows| {
-            rows.iter()
-                .position(|row| row.source >= source || row.folded.is_some_and(|end| source < end))
-                .unwrap_or(rows.len().saturating_sub(1))
+            // Rows and their exclusive fold ends stay in source order. The ruler maps
+            // both ends of every block, so a scan here would be quadratic per frame.
+            rows.partition_point(|row| {
+                row.source < source && row.folded.is_none_or(|end| end <= source)
+            })
+            .min(rows.len().saturating_sub(1))
         })
     }
 
@@ -192,13 +196,8 @@ impl Workbench {
                     PendingScroll::Row(source, strategy) => {
                         self.diff.scroll.scroll_to_item_strict(source, strategy);
                     }
-                    PendingScroll::FirstChange => {
-                        let first = self.diff_change_starts().first().copied();
-                        if let Some(row) = first {
-                            self.diff
-                                .scroll
-                                .scroll_to_item_strict(row, ScrollStrategy::Center);
-                        }
+                    PendingScroll::FirstChange | PendingScroll::LastChange => {
+                        self.reveal_change_edge(pending);
                     }
                 }
             } else if let Some(source) = top_source {
@@ -269,13 +268,8 @@ impl Workbench {
                             let row = this.diff_visible_row(source, this.diff_is_inline());
                             this.diff.scroll.scroll_to_item_strict(row, strategy);
                         }
-                        PendingScroll::FirstChange => {
-                            let first = this.diff_change_starts().first().copied();
-                            if let Some(row) = first {
-                                this.diff
-                                    .scroll
-                                    .scroll_to_item_strict(row, ScrollStrategy::Center);
-                            }
+                        PendingScroll::FirstChange | PendingScroll::LastChange => {
+                            this.reveal_change_edge(pending);
                         }
                     }
                 } else if let Some(source) = top_source {
@@ -461,6 +455,21 @@ impl Workbench {
             Some(doc) if self.diff_is_inline() => &doc.inline_changes,
             Some(doc) => &doc.changes,
             None => &[],
+        }
+    }
+
+    fn reveal_change_edge(&mut self, pending: PendingScroll) {
+        let starts = self.diff_change_starts();
+        let index = if matches!(pending, PendingScroll::LastChange) {
+            starts.len().saturating_sub(1)
+        } else {
+            0
+        };
+        if let Some(&row) = starts.get(index) {
+            self.diff.change = Some(index);
+            self.diff
+                .scroll
+                .scroll_to_item_strict(row, ScrollStrategy::Center);
         }
     }
 
@@ -650,6 +659,9 @@ impl Workbench {
                         .text_color(colors.muted)
                         .child("恢复全部空白差异后可按行暂存／还原"),
                 )
+            })
+            .when_some(self.diff.files.as_ref(), |bar, files| {
+                bar.child(self.render_diff_files(files, cx))
             })
             .child(
                 action("diff-previous", IconName::ArrowUp, "上一个更改")
@@ -1046,37 +1058,61 @@ impl Workbench {
                 block
             })
             .collect();
+        // One layout node and one hit target, independent of the number of changes.
+        // Keep the original block order: on overlapping marks, the last painted wins.
+        let bounds = Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+        let painted = bounds.clone();
+        let blocks = Rc::new(blocks);
+        let marks = blocks.clone();
+        let rect = move |frame: Bounds<Pixels>, block: &Block| {
+            let y = frame.size.height * (block.start as f32 / total);
+            let height = (frame.size.height * ((block.end - block.start) as f32 / total))
+                .max(theme::DIFF_RULER_MIN);
+            Bounds::new(
+                point(frame.left(), frame.top() + y),
+                size(frame.size.width, height),
+            )
+        };
+        let ruler = canvas(
+            |_, _, _| (),
+            move |frame, _, window, _| {
+                painted.set(frame);
+                for block in marks.iter() {
+                    let color = match block.kind {
+                        BlockKind::Added => colors.added,
+                        BlockKind::Removed => colors.deleted,
+                        BlockKind::Modified => colors.modified,
+                    };
+                    window.paint_quad(fill(rect(frame, block), color));
+                }
+            },
+        )
+        .size_full();
         div()
-            .relative()
+            .id("diff-ruler")
+            .test_support()
             .w(theme::DIFF_RULER)
             .h_full()
             .flex_shrink_0()
+            .px_1()
+            .overflow_hidden()
             .border_l_1()
             .border_color(colors.border)
             .bg(colors.editor)
-            .children(blocks.into_iter().enumerate().map(|(i, block)| {
-                let color = match block.kind {
-                    BlockKind::Added => colors.added,
-                    BlockKind::Removed => colors.deleted,
-                    BlockKind::Modified => colors.modified,
-                };
-                div()
-                    .id(("diff-ruler", i))
-                    .absolute()
-                    .left_1()
-                    .right_1()
-                    .top(relative(block.start as f32 / total))
-                    .h(relative((block.end - block.start) as f32 / total))
-                    .min_h(theme::DIFF_RULER_MIN)
-                    .bg(color)
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.diff.change = Some(i);
-                        this.diff
-                            .scroll
-                            .scroll_to_item_strict(block.start, ScrollStrategy::Center);
-                        cx.notify();
-                    }))
+            .child(ruler)
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                let frame = bounds.get();
+                let y = event.position().y;
+                let end = blocks.partition_point(|block| rect(frame, block).top() <= y);
+                if let Some(i) = end.checked_sub(1)
+                    && y < rect(frame, &blocks[i]).bottom()
+                {
+                    this.diff.change = Some(i);
+                    this.diff
+                        .scroll
+                        .scroll_to_item_strict(blocks[i].start, ScrollStrategy::Center);
+                    cx.notify();
+                }
             }))
             .into_any_element()
     }
@@ -1180,6 +1216,7 @@ impl Workbench {
                                     ),
                                 };
                                 line_row(
+                                    &doc,
                                     &paint,
                                     if display.quiet { Fill::Plain } else { fill },
                                     &numbers,
@@ -1334,7 +1371,7 @@ fn pair_cell(
 ) -> (Div, Option<TextLayout>) {
     let side = if modified { &doc.new } else { &doc.old };
     match line {
-        None => line_row(paint, Fill::Filler, &[None], None, selected),
+        None => line_row(doc, paint, Fill::Filler, &[None], None, selected),
         Some(index) => {
             let fill = match (kind, modified) {
                 (RowKind::Same, _) => Fill::Plain,
@@ -1343,6 +1380,7 @@ fn pair_cell(
             };
             let number = side.lines[index as usize].number;
             line_row(
+                doc,
                 paint,
                 fill,
                 &[Some(number)],
@@ -1354,6 +1392,7 @@ fn pair_cell(
 }
 
 fn line_row(
+    doc: &DiffDoc,
     paint: &Paint,
     fill: Fill,
     numbers: &[Option<u32>],
@@ -1368,7 +1407,7 @@ fn line_row(
         let runs = side.lines[index]
             .runs
             .iter()
-            .cloned()
+            .map(|run| (run.start as usize..run.end as usize, doc.run_style(*run)))
             .map(|(range, mut style)| {
                 if matches!(fill, Fill::Plain) {
                     style.background_color = None;
@@ -1559,6 +1598,7 @@ impl DiffPane {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Workbench>) -> Self {
         Self {
             tab: None,
+            files: None,
             review: DiffReview::new(window, cx),
             title: String::new(),
             fallback: None,
@@ -1589,6 +1629,7 @@ mod reading_tests;
 /// The diff tab: what it shows, the parsed document, selection and scrolling, and its loading task.
 pub(super) struct DiffPane {
     pub(super) tab: Option<DiffTab>,
+    pub(super) files: Option<super::diff_files::Neighbors>,
     pub(super) review: DiffReview,
     pub(super) title: String,
     /// Git's raw text in a read-only editor, shown only when the patch cannot be parsed.

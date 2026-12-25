@@ -53,6 +53,55 @@ fn local_args(command: &str) -> Vec<OsString> {
     ]
 }
 
+fn comparison_args(base: &str, target: Option<&str>, patch: bool) -> io::Result<Vec<OsString>> {
+    if !graph::is_hash(base) || target.is_some_and(|oid| !graph::is_hash(oid)) {
+        return Err(error("无效的比较版本"));
+    }
+    let mut args = local_args("diff");
+    args.extend([
+        "--no-ext-diff".into(),
+        "--no-textconv".into(),
+        "--no-color".into(),
+        "-M".into(),
+    ]);
+    if target.is_none() {
+        // A graph selection must remain the same commit even if HEAD moves during refresh.
+        if !matches!(base.len(), 40 | 64) {
+            return Err(error("工作树比较需要完整的提交哈希"));
+        }
+        args.extend(["-l200".into(), "--ignore-submodules=untracked".into()]);
+    }
+    if patch {
+        args.extend([
+            crate::FULL_CONTEXT.into(),
+            crate::SRC_PREFIX.into(),
+            crate::DST_PREFIX.into(),
+        ]);
+        if target.is_some() {
+            args.push("--binary".into());
+        } else {
+            // Include the exact paths and status from the same read as the patch.
+            args.extend(["--raw".into(), "-z".into(), "--patch".into()]);
+        }
+    } else {
+        args.extend(["--name-status".into(), "-z".into()]);
+    }
+    args.push(base.into());
+    args.extend(target.map(OsString::from));
+    args.push("--".into());
+    Ok(args)
+}
+
+fn append_paths(args: &mut Vec<OsString>, file: &crate::CommitFile) -> io::Result<()> {
+    validate_relative_path(&file.path)?;
+    args.push(file.path.as_os_str().into());
+    if let Some(original) = &file.original_path {
+        validate_relative_path(original)?;
+        args.push(original.as_os_str().into());
+    }
+    Ok(())
+}
+
 fn bounded_page(skip: usize, limit: usize) -> io::Result<()> {
     if limit == 0 || limit > 500 || skip > 1_000_000 {
         return Err(error("历史分页超出限制"));
@@ -195,17 +244,7 @@ impl GitService {
             }
             base = bases[0].into();
         }
-        let mut args = local_args("diff");
-        args.extend([
-            "--no-ext-diff".into(),
-            "--no-textconv".into(),
-            "--name-status".into(),
-            "-z".into(),
-            "-M".into(),
-            base.clone().into(),
-            target.clone().into(),
-            "--".into(),
-        ]);
+        let args = comparison_args(&base, Some(&target), false)?;
         let files = parse_name_status(&self.run(&repo.worktree, &args, cancel)?)?;
         Ok(Comparison {
             base,
@@ -222,34 +261,64 @@ impl GitService {
         file: Option<&crate::CommitFile>,
         cancel: &AtomicBool,
     ) -> io::Result<Vec<u8>> {
-        if !graph::is_hash(&comparison.base) || !graph::is_hash(&comparison.target) {
-            return Err(error("无效的比较版本"));
+        let mut args = comparison_args(&comparison.base, Some(&comparison.target), true)?;
+        if let Some(file) = file {
+            append_paths(&mut args, file)?;
         }
         let lock = self.repo_lock(&repo.id);
         let _serial = self.lock_repo(&lock, cancel)?;
-        let mut args = local_args("diff");
-        args.extend([
-            "--no-ext-diff".into(),
-            "--no-textconv".into(),
-            "--no-color".into(),
-            "--binary".into(),
-            "-M".into(),
-            crate::FULL_CONTEXT.into(),
-            crate::SRC_PREFIX.into(),
-            crate::DST_PREFIX.into(),
-            comparison.base.clone().into(),
-            comparison.target.clone().into(),
-            "--".into(),
-        ]);
-        if let Some(file) = file {
-            validate_relative_path(&file.path)?;
-            args.push(file.path.as_os_str().into());
-            if let Some(original) = &file.original_path {
-                validate_relative_path(original)?;
-                args.push(original.as_os_str().into());
-            }
-        }
         self.run(&repo.worktree, &args, cancel)
+    }
+
+    /// A single Git endpoint compares the selected commit to tracked files on disk. Staged edits
+    /// subsequently undone in the worktree cancel out, and untracked files never enter the list.
+    pub fn compare_worktree(
+        &self,
+        repo: &Repository,
+        base: &str,
+        cancel: &AtomicBool,
+    ) -> io::Result<Vec<crate::CommitFile>> {
+        let args = comparison_args(base, None, false)?;
+        let lock = self.repo_lock(&repo.id);
+        let _serial = self.lock_repo(&lock, cancel)?;
+        parse_name_status(&self.run(&repo.worktree, &args, cancel)?)
+    }
+
+    pub fn worktree_comparison_patch(
+        &self,
+        repo: &Repository,
+        base: &str,
+        file: &crate::CommitFile,
+        cancel: &AtomicBool,
+    ) -> io::Result<Vec<u8>> {
+        let mut args = comparison_args(base, None, true)?;
+        append_paths(&mut args, file)?;
+        let lock = self.repo_lock(&repo.id);
+        let _serial = self.lock_repo(&lock, cancel)?;
+        let mut bytes = self.run(&repo.worktree, &args, cancel)?;
+        // --raw -z --patch separates the raw records and patch with a second NUL. A rename
+        // may have split into two files, or a path may now be a directory. Never show a
+        // different file's patch under the clicked row, even before the watcher fires.
+        let changed = || error("工作树已改变，请刷新比较后重新选择文件");
+        let end = bytes
+            .windows(2)
+            .position(|pair| pair == [0, 0])
+            .ok_or_else(changed)?;
+        let mut fields = bytes[..end].split(|byte| *byte == 0);
+        let status = fields
+            .next()
+            .and_then(|header| header.rsplit(|b| *b == b' ').next())
+            .and_then(|code| code.first());
+        let paths = file
+            .original_path
+            .iter()
+            .chain([&file.path])
+            .map(|path| path.as_os_str().as_encoded_bytes());
+        if status.copied().map(char::from) != Some(file.status) || !fields.eq(paths) {
+            return Err(changed());
+        }
+        bytes.drain(..end + 2);
+        Ok(bytes)
     }
 
     /// Uses Git's history filters before paging, so matches beyond the visible graph are found.

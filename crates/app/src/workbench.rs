@@ -32,12 +32,15 @@ use workspace_editor_git::{
 
 mod blame;
 mod chrome;
+mod combined;
 mod commands;
 mod conflict_bar;
 pub use commands::ShowAllCommands;
 #[cfg(test)]
 #[path = "workbench/commands_ui_tests.rs"]
 mod commands_ui_tests;
+mod diff_files;
+pub use diff_files::key_bindings as diff_file_key_bindings;
 mod diff_navigation;
 #[cfg(test)]
 #[path = "workbench/diff_navigation_ui_tests.rs"]
@@ -59,6 +62,9 @@ pub use edit_commands::{
 #[path = "workbench/edit_commands_ui_tests.rs"]
 mod edit_commands_ui_tests;
 mod editor_area;
+#[cfg(test)]
+#[path = "workbench/editor_area_ui_tests.rs"]
+mod editor_area_ui_tests;
 mod explorer_ops;
 #[cfg(test)]
 #[path = "workbench/explorer_ui_tests.rs"]
@@ -98,6 +104,9 @@ mod feature_actions;
 mod feature_ui_tests;
 mod image_view;
 pub mod navigation;
+#[cfg(test)]
+#[path = "workbench/navigation_ui_tests.rs"]
+mod navigation_ui_tests;
 mod quick_open;
 pub(crate) mod recovery;
 #[cfg(test)]
@@ -132,6 +141,11 @@ pub use terminal_panel::{
     KillTerminal, NewTerminal, NextTerminalGroup, NextTerminalPane, PreviousTerminalGroup,
     PreviousTerminalPane, SplitTerminal, ToggleTerminal,
 };
+#[path = "../../../tools/native_wheel.rs"]
+mod native_wheel;
+#[cfg(test)]
+#[path = "../../../tools/reading_bench.rs"]
+mod reading_bench;
 #[cfg(test)]
 #[path = "workbench/terminal_ui_tests.rs"]
 mod terminal_ui_tests;
@@ -223,7 +237,7 @@ impl Sidebar {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Pane {
     Welcome,
     Document(DocumentId),
@@ -232,6 +246,7 @@ enum Pane {
     Diff,
     /// The Git Graph tab (one at a time, like the diff preview).
     Graph,
+    Combined,
     /// The restricted viewer of a file too large (or not UTF-8) to edit, one at a time.
     Large,
     /// The Settings tab (one at a time): every setting from `settings.json`, changed in place.
@@ -413,6 +428,15 @@ struct Decoration {
     letter: char,
 }
 
+/// Unmerged XY codes describe a single conflict. Keep group actions in sync with
+/// the rows shown in Source Control and in the repository review.
+fn in_change_group(change: &workspace_editor_git::Change, side: DiffSide) -> bool {
+    match side {
+        DiffSide::Staged => change.kind != ChangeKind::Conflict && change.staged(),
+        DiffSide::Worktree => change.kind == ChangeKind::Conflict || change.unstaged(),
+    }
+}
+
 fn decoration(change: &workspace_editor_git::Change) -> Decoration {
     let code = if change.worktree != b'.' {
         change.worktree
@@ -433,7 +457,7 @@ fn decoration(change: &workspace_editor_git::Change) -> Decoration {
 #[derive(Clone)]
 enum Row {
     Group(usize),
-    /// The repository's commit message box and 提交 button.
+    /// The repository's commit message box, under its header.
     Commit(usize),
     Heading(usize, DiffSide, usize),
     File(usize, usize, DiffSide, usize),
@@ -481,6 +505,7 @@ pub struct Workbench {
     groups: Vec<Group>,
     rows: Vec<Row>,
     scm_repo: Option<RepoId>,
+    scm_filter_open: bool,
     write_generation: u64,
     /// The generation of the write whose 「正在…」 line the status bar is showing; only that
     /// write may clear it or replace it with its result.
@@ -552,6 +577,8 @@ pub struct Workbench {
     nav: navigation::NavState,
     /// The Git Graph tab's state (opened from a repository's header).
     graph: Option<graph_view::GitGraph>,
+    combined: Option<combined::Combined>,
+    review_nav: combined::Navigation,
     large: Option<large_view::LargeView>,
     /// The last tab right-click menu; tab tooltips stay hidden while it has focus.
     tab_menu_focus: Option<FocusHandle>,
@@ -663,6 +690,7 @@ impl Workbench {
             this.input_area_activation(window, cx);
             if window.is_window_active() {
                 // Files opened from outside the workspace are not watched: look on activation.
+                this.cancel_symbol_index_release();
                 this.check_disk(None, window, cx);
                 if this.root.is_some() {
                     this.refresh_on_activation(window, cx);
@@ -670,6 +698,7 @@ impl Workbench {
                 }
             } else {
                 this.auto_save_on_focus_change(None, window, cx);
+                this.schedule_symbol_index_release(cx);
             }
         });
         crate::session::remember(window, root.as_deref(), true, cx);
@@ -742,6 +771,7 @@ impl Workbench {
             groups: vec![],
             rows: vec![],
             scm_repo: None,
+            scm_filter_open: false,
             write_generation: 0,
             write_progress: None,
             sidebar: Sidebar::Explorer,
@@ -818,6 +848,8 @@ impl Workbench {
                 symbols_requested: false,
                 symbols_pending: Default::default(),
                 symbols_rebuild: false,
+                symbols_release_task: None,
+                symbols_release_generation: 0,
                 generation: 0,
                 targets: (0, Vec::new()),
                 back: Vec::new(),
@@ -826,6 +858,8 @@ impl Workbench {
                 pending_place: None,
             },
             graph: None,
+            combined: None,
+            review_nav: Default::default(),
             large: None,
             tab_menu_focus: None,
             closed_tabs: Default::default(),
@@ -1261,6 +1295,12 @@ impl Workbench {
     }
 
     fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.review_hides_sidebar(window) {
+            self.restore_review_sidebar(window, cx);
+            if self.sidebar_visible {
+                return;
+            }
+        }
         if self.sidebar_visible && self.sidebar_focus.contains_focused(window, cx) {
             self.focus_active_editor(window, cx);
         }
@@ -1288,6 +1328,7 @@ impl Workbench {
                 .or_else(|| self.diff.fallback.clone()),
             Pane::Welcome
             | Pane::Graph
+            | Pane::Combined
             | Pane::Large
             | Pane::Settings
             | Pane::Image(_)
@@ -1323,6 +1364,8 @@ impl Workbench {
         }
         if let Some(editor) = self.active_editor() {
             editor.update(cx, |editor, cx| editor.focus(window, cx));
+        } else if self.active == Pane::Combined {
+            self.focus_review(window, cx);
         } else if self.active == Pane::Diff {
             self.diff.focus.focus(window, cx);
         } else if self.active == Pane::Large
@@ -1359,6 +1402,27 @@ impl Workbench {
             && pane != self.active
         {
             self.auto_save_on_focus_change(Some(previous), window, cx);
+        }
+        if pane != Pane::Combined {
+            self.pause_combined();
+        }
+        // Returning via a tab also selects its repository for the shared composer.
+        if self.active != pane {
+            let repo = match pane {
+                Pane::Combined => self.combined.as_ref().map(|r| &r.repo.id),
+                Pane::Diff => self
+                    .diff
+                    .tab
+                    .as_ref()
+                    .and_then(DiffTab::request)
+                    .map(|r| &r.repo.id),
+                _ => None,
+            };
+            if let Some(id) = repo
+                && self.group_of(id).is_some_and(|g| self.scm_group_visible(g))
+            {
+                self.scm_repo = Some(id.clone());
+            }
         }
         self.active = pane;
         self.install_preview_tab(pane, window, cx);
@@ -1570,6 +1634,17 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_text_file_at(path, root, None, window, cx);
+    }
+
+    fn open_text_file_at(
+        &mut self,
+        path: PathBuf,
+        root: Option<PathBuf>,
+        location: Option<(u32, u32)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.file_generation += 1;
         let generation = self.file_generation;
         let complete_settings = crate::settings::Settings::path().is_some_and(|p| p == path);
@@ -1591,6 +1666,9 @@ impl Workbench {
                     Ok(loaded) => loaded,
                     Err(error) if let Some(reason) = files::Restricted::of(&error) => {
                         this.open_large(requested, reason, window, cx);
+                        if let Some((line, _)) = location {
+                            this.large_go_to(line as usize, cx);
+                        }
                         return;
                     }
                     Err(error) => {
@@ -1599,11 +1677,18 @@ impl Workbench {
                         return;
                     }
                 };
+                let destination = location.map(|place| (loaded.path.clone(), place));
                 if this
                     .install_loaded(loaded, indent, complete_settings, window, cx)
                     .is_some()
                 {
                     this.apply_pending_place(window, cx);
+                }
+                if let Some((path, (line, column))) = destination
+                    && let Pane::Document(id) = this.active
+                    && this.document(id).is_some_and(|doc| doc.path == path)
+                {
+                    this.go_to_line(line, column, window, cx);
                 }
             });
         }));
@@ -1698,6 +1783,26 @@ impl Workbench {
             });
         }
         cx.notify();
+    }
+
+    pub(crate) fn open_target(
+        &mut self,
+        target: crate::cli::Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::cli::Target;
+        match target {
+            Target::File(path) => self.open_now(path, window, cx),
+            Target::Location(path, line, column) => {
+                let root = self.root_for(&path);
+                self.open_text_file_at(path, root, Some((line - 1, column - 1)), window, cx);
+            }
+            Target::Diff(left, right) => {
+                self.select_for_comparison(left, cx);
+                self.compare_with_selected(right, window, cx);
+            }
+        }
     }
 
     /// A file from the command line: opened now.
@@ -2276,9 +2381,17 @@ impl Workbench {
                                             group.remote_error = None;
                                         }
                                         group.outgoing = outgoing;
+                                        // Blame and the graph check their own repository and
+                                        // leave others idle; a status can only create or clear
+                                        // conflicts in this repository's open buffers.
                                         this.refresh_blame(&id, cx);
                                         this.graph_follow_head(&id, window, cx);
-                                        this.scan_conflicts(cx);
+                                        if this.combined.as_ref().is_some_and(|r| r.repo.id == id) {
+                                            this.refresh_combined();
+                                        }
+                                        if this.has_open_documents_in(&id) {
+                                            this.scan_conflicts(cx);
+                                        }
                                     }
                                 }
                                 Event::RemoteChecked(id, error) => {
@@ -2308,6 +2421,13 @@ impl Workbench {
                                         this.groups.retain(|g| {
                                             g.write_pending || seen.contains(&g.repo.id)
                                         });
+                                        if this
+                                            .combined
+                                            .as_ref()
+                                            .is_some_and(|r| this.group_of(&r.repo.id).is_none())
+                                        {
+                                            this.refresh_combined();
+                                        }
                                     }
                                     done = true;
                                 }
@@ -2328,6 +2448,7 @@ impl Workbench {
                             this.rebuild_rows();
                         }
                         if done {
+                            this.finish_review_entry(window, cx);
                             this.flush_workspace_refresh(window, cx);
                             if this.diff.stale && !this.loading {
                                 this.load_diff(window, cx);
@@ -2347,9 +2468,26 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Whether a status update for `repo` can matter to merge conflicts: only buffers in that
+    /// repository can gain or lose markers. A scan is global by design, so this keeps a full
+    /// refresh from re-scanning every open buffer once per repository.
+    fn has_open_documents_in(&self, repo: &RepoId) -> bool {
+        let Some(group) = self.groups.iter().find(|g| &g.repo.id == repo) else {
+            return false;
+        };
+        self.documents
+            .iter()
+            .any(|doc| !doc.untitled && doc.path.starts_with(&group.repo.worktree))
+    }
+
     fn rebuild_rows(&mut self) {
         self.rebuild_decorations();
+        self.refill_scm_rows();
+    }
+
+    fn refill_scm_rows(&mut self) {
         self.fill_rows();
+        self.diff.files = self.diff_neighbors();
         // Keep the scroll position: resize at the tail, then remeasure every row in place.
         let (old, new) = (self.scm_list.item_count(), self.rows.len());
         let kept = old.min(new);
@@ -2361,28 +2499,41 @@ impl Workbench {
             .and_then(|index| self.scm_target(index));
     }
 
-    fn fill_rows(&mut self) {
-        self.rows.clear();
-        let hide_clean = self.hide_clean_repos;
+    fn scm_group_visible(&self, g: usize) -> bool {
+        let group = &self.groups[g];
         let query = self.scm_filter_query.as_str();
+        (!self.hide_clean_repos || !group.clean())
+            && (query.is_empty()
+                || group
+                    .repo
+                    .worktree
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .contains(query))
+    }
+
+    fn fill_rows(&mut self) {
+        self.refresh_review_counts();
+        self.review_nav.followed = None;
+        self.rows.clear();
         let mut order: Vec<usize> = (0..self.groups.len())
-            .filter(|g| !hide_clean || !self.groups[*g].clean())
-            .filter(|g| {
-                let path = &self.groups[*g].repo.worktree;
-                query.is_empty()
-                    || path
-                        .file_name()
-                        .is_some_and(|name| name.to_string_lossy().to_lowercase().contains(query))
-                    || path.to_string_lossy().to_lowercase().contains(query)
-            })
+            .filter(|&g| self.scm_group_visible(g))
             .collect();
         // Status updates must not move repositories; full paths only break name ties.
         order.sort_by_key(|g| {
             let path = &self.groups[*g].repo.worktree;
             (path.file_name().unwrap_or(path.as_os_str()), path)
         });
+        // A filtered-out repository must not remain the current repository.
+        if !order
+            .iter()
+            .any(|&g| Some(&self.groups[g].repo.id) == self.scm_repo.as_ref())
+        {
+            self.scm_repo = order.first().map(|&g| self.groups[g].repo.id.clone());
+        }
         for g in order {
             let group = &mut self.groups[g];
+            let hidden = self.review_nav.hidden(g);
             self.rows.push(Row::Group(g));
             if !group.expanded {
                 continue;
@@ -2394,9 +2545,8 @@ impl Workbench {
                         .changes
                         .iter()
                         .enumerate()
-                        .filter(|(_, c)| match side {
-                            DiffSide::Staged => c.staged(),
-                            DiffSide::Worktree => c.unstaged(),
+                        .filter(|(i, c)| {
+                            in_change_group(c, side) && !hidden.is_some_and(|set| set.contains(i))
                         })
                         .map(|(i, _)| i)
                         .collect();
@@ -2411,7 +2561,12 @@ impl Workbench {
                         DiffSide::Staged => &mut group.staged_folders_collapsed,
                         DiffSide::Worktree => &mut group.changes_folders_collapsed,
                     };
-                    let tree = scm_tree::ChangeTree::new(status, &changes, folders);
+                    // A review filter must not erase fold state for hidden directories.
+                    let tree = if hidden.is_some() {
+                        scm_tree::ChangeTree::new(status, &changes, &mut HashSet::new())
+                    } else {
+                        scm_tree::ChangeTree::new(status, &changes, folders)
+                    };
                     if !collapsed {
                         tree.append_rows(g, side, folders, &mut self.rows);
                     }
@@ -2497,6 +2652,7 @@ impl Workbench {
     /// Clears a completed preview without cancelling a newer request to open a file.
     fn dismiss_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.clear_image_diff(window);
+        self.diff.review.comparison.close_worktree();
         self.diff_pinned = false;
         self.diff.cancel.store(true, Ordering::Relaxed);
         self.diff.generation += 1;
@@ -2540,6 +2696,7 @@ impl Workbench {
             timing.mark("skipped");
             return;
         };
+        self.scm_repo = Some(g.repo.id.clone());
         if change.kind == ChangeKind::Conflict {
             let path = g.repo.worktree.join(&change.path);
             let folder = Some(g.repo.worktree.clone());
@@ -2550,17 +2707,7 @@ impl Workbench {
         let request = Request {
             repo: g.repo.clone(),
             generation: self.generation,
-            operation: if change.kind == ChangeKind::Untracked {
-                Operation::UntrackedDiff {
-                    path: change.path.clone(),
-                }
-            } else {
-                Operation::Diff {
-                    side,
-                    path: change.path.clone(),
-                    original_path: change.original_path.clone(),
-                }
-            },
+            operation: combined::operation(change, side),
         };
         let diff_tab = DiffTab {
             checkpoint: Some(
@@ -2612,6 +2759,7 @@ impl Workbench {
             timing.mark("skipped");
             return;
         };
+        self.diff.files = self.diff_neighbors();
         if crate::image_file::supported(&diff.path)
             && let DiffSource::Git(request) = &diff.source
         {
@@ -2762,7 +2910,7 @@ impl Workbench {
                                     Some(doc) => {
                                         this.diff.fallback = None;
                                         this.diff.doc = Some(doc);
-                                        if fresh {
+                                        if fresh && this.diff.pending_scroll.is_none() {
                                             this.reveal_first_change();
                                         }
                                     }
@@ -2799,6 +2947,9 @@ impl Workbench {
                         cx.notify();
                         timing.mark("applied");
                         timing.frame_upper(window);
+                        if timing.is_measured_open() {
+                            native_wheel::start(this, window, cx);
+                        }
                     });
             }));
         cx.notify();
@@ -2808,6 +2959,7 @@ impl Workbench {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.promote_edited_preview();
+        self.follow_review_in_scm(window);
         self.remember_reading(false, window, cx);
         window.set_rem_size(theme::SPACING_REM);
         let colors = theme::colors(cx);
@@ -2817,7 +2969,7 @@ impl Render for Workbench {
             self.window_edited = edited;
             window.set_window_edited(edited);
         }
-        let mut editor = self.render_editor_area(cx);
+        let mut editor = self.render_editor_area(window, cx);
         if self.terminals.is_shown() {
             let viewport_height = window.viewport_size().height;
             editor = v_resizable("editor-terminal")
@@ -2862,7 +3014,7 @@ impl Render for Workbench {
                 .child(content)
                 .into_any_element()
         };
-        let workbench = if self.sidebar_visible {
+        let workbench = if self.sidebar_visible && !self.review_hides_sidebar(window) {
             let viewport_width = window.viewport_size().width;
             let max_sidebar = layout::max_sidebar_width(viewport_width);
             let mut group = h_resizable("workbench-panels")
@@ -2912,6 +3064,8 @@ impl Render for Workbench {
             .key_context("WorkspaceEditor")
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &NewWindow, _, cx| this.new_window(cx)))
+            .on_action(cx.listener(|this, _: &diff_files::PreviousFile, window, cx| this.step_diff_file(false, window, cx)))
+            .on_action(cx.listener(|this, _: &diff_files::NextFile, window, cx| this.step_diff_file(true, window, cx)))
             .on_action(cx.listener(|this, _: &OpenFile, window, cx| {
                 this.choose_path(false, window, cx);
             }))
@@ -2920,6 +3074,7 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, action: &CompareWithClipboard, window, cx| this.run_reading_action(action, window, cx)))
             .on_action(cx.listener(|this, action: &FileHistory, window, cx| this.run_reading_action(action, window, cx)))
             .on_action(cx.listener(|this, action: &CompareRevisions, window, cx| this.run_reading_action(action, window, cx)))
+            .on_action(cx.listener(|this, action: &ReviewChanges, window, cx| this.run_reading_action(action, window, cx)))
             .on_action(cx.listener(|this, action: &ImportPatch, window, cx| this.run_reading_action(action, window, cx)))
             .on_action(cx.listener(|this, action: &ExportPatch, window, cx| this.run_reading_action(action, window, cx)))
             .on_action(cx.listener(|this, _: &OpenFolder, window, cx| {

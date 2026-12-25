@@ -111,6 +111,17 @@ pub(super) enum PickIcon {
 #[derive(Clone)]
 pub(super) enum Pick {
     Jump(Target),
+    Review {
+        token: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        index: usize,
+        hunk: Option<usize>,
+    },
+    Heading {
+        outline: MarkdownOutline,
+        block: usize,
+        line: u32,
+        depth: u8,
+    },
     DiffJump {
         target: Target,
         origin: super::diff_navigation::Origin,
@@ -184,6 +195,46 @@ pub(super) enum LauncherMode {
     Line,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct MarkdownOutline {
+    id: DocumentId,
+    version: u64,
+    source: bool,
+    file_generation: u64,
+}
+
+impl MarkdownOutline {
+    fn current(self, view: &Workbench) -> bool {
+        self.file_generation == view.file_generation
+            && view.active_document_id() == Some(self.id)
+            && view.document(self.id).is_some_and(|doc| {
+                doc.version == self.version
+                    && doc
+                        .markdown
+                        .as_ref()
+                        .is_some_and(|md| md.source == self.source)
+            })
+    }
+
+    fn rows(self, headings: &[crate::markdown_blocks::Heading]) -> Vec<PickItem> {
+        headings
+            .iter()
+            .map(|heading| PickItem {
+                label: heading.title.clone(),
+                detail: format!("H{} · 第 {} 行", heading.depth, heading.line + 1),
+                icon: PickIcon::None,
+                keys: Vec::new(),
+                pick: Pick::Heading {
+                    outline: self,
+                    block: heading.block,
+                    line: heading.line,
+                    depth: heading.depth,
+                },
+            })
+            .collect()
+    }
+}
+
 pub(super) struct QuickOpen {
     pub(super) input: Entity<InputState>,
     /// Opened as the file search (⌘P), where a `>` / `:` prefix switches to commands / lines.
@@ -205,6 +256,7 @@ pub(super) struct QuickOpen {
     task: Option<Task<()>>,
     scroll: UniformListScrollHandle,
     _subscription: Subscription,
+    outline_watch: Option<Subscription>,
 }
 
 impl Workbench {
@@ -311,7 +363,110 @@ impl Workbench {
             task: None,
             scroll: UniformListScrollHandle::new(),
             _subscription: subscription,
+            outline_watch: None,
         });
+        self.update_quick_open(window, cx);
+    }
+
+    /// Open immediately so typing and Esc work even while the preview's split is pending.
+    pub(super) fn open_markdown_outline(
+        &mut self,
+        id: DocumentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(doc) = self.document(id) else { return };
+        let Some(md) = &doc.markdown else { return };
+        let outline = MarkdownOutline {
+            id,
+            version: doc.version,
+            source: md.source,
+            file_generation: self.file_generation,
+        };
+        let rows = md
+            .headings(doc.version)
+            .map(|headings| outline.rows(headings));
+        let mut wait_for_preview = rows.is_none() && !md.source;
+        // Source edits don't refresh the preview. Parse the buffer only on demand.
+        let source = (rows.is_none() && md.source).then(|| doc.editor.read(cx).text().clone());
+        let note = match &rows {
+            None => "正在读取标题…",
+            Some(rows) if rows.is_empty() => "此文件没有标题",
+            Some(_) => "没有匹配的标题",
+        };
+        self.cancel_navigation();
+        self.open_picker(
+            rows.unwrap_or_default(),
+            "转到文件中的标题".into(),
+            note,
+            window,
+            cx,
+        );
+        let quick = self.quick_open.as_mut().unwrap();
+        let input = quick.input.entity_id();
+        // Scoped to this picker. Switching tabs, changing modes or reloading invalidates
+        // even an already displayed row. A new picker must never inherit the old result.
+        quick.outline_watch =
+            Some(
+                cx.observe_in(&cx.entity(), window, move |this, _, window, cx| {
+                    let Some(quick) = this
+                        .quick_open
+                        .as_ref()
+                        .filter(|q| q.input.entity_id() == input)
+                    else {
+                        return;
+                    };
+                    if !outline.current(this) {
+                        let focused = quick.input.read(cx).focus_handle(cx).is_focused(window);
+                        this.quick_open = None;
+                        if focused {
+                            this.focus_active_editor(window, cx);
+                        }
+                        cx.notify();
+                    } else if wait_for_preview
+                        && let Some((_, md)) = this.active_preview()
+                        && let Some(headings) = md.headings(outline.version)
+                    {
+                        wait_for_preview = false;
+                        this.fill_markdown_outline(outline.rows(headings), window, cx);
+                    }
+                }),
+            );
+        if let Some(source) = source {
+            let task = cx.background_spawn(async move {
+                crate::markdown_blocks::split(&source.to_string()).headings
+            });
+            quick.task = Some(cx.spawn_in(window, async move |this, cx| {
+                let headings = task.await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    if outline.current(this)
+                        && this
+                            .quick_open
+                            .as_ref()
+                            .is_some_and(|q| q.input.entity_id() == input)
+                    {
+                        this.fill_markdown_outline(outline.rows(&headings), window, cx);
+                    }
+                });
+            }));
+        }
+    }
+
+    fn fill_markdown_outline(
+        &mut self,
+        rows: Vec<PickItem>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(quick) = self.quick_open.as_mut() else {
+            return;
+        };
+        quick.empty_note = if rows.is_empty() {
+            "此文件没有标题"
+        } else {
+            "没有匹配的标题"
+        };
+        quick.items = Some((rows, Vec::new()));
         self.update_quick_open(window, cx);
     }
 
@@ -418,6 +573,7 @@ impl Workbench {
             task: None,
             scroll: UniformListScrollHandle::new(),
             _subscription: subscription,
+            outline_watch: None,
         });
         cx.notify();
     }
@@ -747,7 +903,9 @@ impl Workbench {
                 );
                 return;
             }
-            if let Some(Pick::Line(None)) = pick {
+            if matches!(pick, Some(Pick::Line(None)))
+                || (pick.is_none() && quick.outline_watch.is_some())
+            {
                 return;
             }
             let focus = self
@@ -756,7 +914,27 @@ impl Workbench {
                 .and_then(|quick| quick.previous_focus.clone());
             self.quick_open = None;
             match pick {
+                Some(Pick::Review { token, index, hunk }) => {
+                    self.choose_review(token, index, hunk, window, cx)
+                }
                 Some(Pick::Jump(target)) => self.jump_to(target, true, window, cx),
+                Some(Pick::Heading {
+                    outline,
+                    block,
+                    line,
+                    ..
+                }) => {
+                    if outline.current(self) {
+                        if outline.source {
+                            self.go_to_line(line, 0, window, cx);
+                        } else if let Some((_, md)) = self.active_preview()
+                            && md.headings(outline.version).is_some()
+                        {
+                            md.scroll_to_heading(block);
+                        }
+                        self.focus_active_editor(window, cx);
+                    }
+                }
                 Some(Pick::DiffJump { target, origin }) => {
                     self.diff_follow_target(origin, target, window, cx)
                 }
@@ -1279,6 +1457,10 @@ impl Workbench {
             }
             _ => item.label.clone(),
         };
+        let indent = match item.pick {
+            Pick::Heading { depth, .. } => theme::TREE_STEP * f32::from(depth - 1),
+            _ => Pixels::default(),
+        };
         h_flex()
             .id(("pick-row", index))
             .test_support()
@@ -1298,6 +1480,7 @@ impl Workbench {
             })
             .child(
                 v_flex()
+                    .ml(indent)
                     .flex_1()
                     .min_w_0()
                     .child(

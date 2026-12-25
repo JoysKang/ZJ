@@ -58,6 +58,15 @@ impl ChangeTree {
         tree
     }
 
+    /// Full reading order follows the same folders-first traversal as the tree,
+    /// independently of temporarily collapsed nodes.
+    pub(super) fn file_order(&self, order: &mut Vec<usize>) {
+        for folder in self.folders.values() {
+            folder.file_order(order);
+        }
+        order.extend(self.files.values().copied());
+    }
+
     pub(super) fn append_rows(
         &self,
         group: usize,

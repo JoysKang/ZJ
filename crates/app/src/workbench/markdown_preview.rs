@@ -9,6 +9,8 @@
 //! within budget are shown, others (remote, too large, missing) as a placeholder; nothing is
 //! downloaded. Links with a scheme open in the system browser, relative ones in ZJ.
 
+mod outline;
+
 use super::{Pane, Workbench};
 use crate::{
     markdown_blocks::{self, Kind},
@@ -72,7 +74,9 @@ pub(super) struct MarkdownPreview {
     /// Showing the source editor instead.
     pub(super) source: bool,
     blocks: Vec<Shown>,
-    /// The document version `blocks` were split from.
+    headings: Vec<markdown_blocks::Heading>,
+    outline_pinned: bool,
+    /// The document version `blocks` and `headings` were split from.
     parsed: Option<u64>,
     /// One item per block plus the room after the last one.
     list: ListState,
@@ -88,6 +92,8 @@ impl MarkdownPreview {
         (language == "markdown").then(|| Self {
             source,
             blocks: Vec::new(),
+            headings: Vec::new(),
+            outline_pinned: false,
             parsed: None,
             list: ListState::new(1, ListAlignment::Top, theme::MD_OVERDRAW),
             focus: cx.focus_handle(),
@@ -126,6 +132,22 @@ impl MarkdownPreview {
         self.blocks = blocks;
     }
 
+    pub(super) fn headings(&self, version: u64) -> Option<&[markdown_blocks::Heading]> {
+        (self.parsed == Some(version) && self.editing.is_none()).then_some(&self.headings)
+    }
+
+    pub(super) fn scroll_to_heading(&self, block: usize) {
+        self.list.scroll_to(ListOffset {
+            item_ix: block,
+            ..Default::default()
+        });
+    }
+
+    #[cfg(test)]
+    pub(super) fn reading_list(&self) -> &ListState {
+        &self.list
+    }
+
     #[cfg(test)]
     pub(super) fn block_texts(&self) -> Vec<String> {
         self.blocks
@@ -134,7 +156,6 @@ impl MarkdownPreview {
             .collect()
     }
 
-    #[cfg(test)]
     pub(super) fn editing_block(&self) -> Option<Option<usize>> {
         self.editing.as_ref().map(|editing| editing.block)
     }
@@ -223,10 +244,10 @@ impl Workbench {
                     (url, resolved)
                 })
                 .collect();
-            (blocks, images)
+            (blocks, split.headings, images)
         });
         let task = cx.spawn(async move |this, cx| {
-            let (blocks, images) = work.await;
+            let (blocks, headings, images) = work.await;
             let _ = this.update(cx, |this, cx| {
                 let Some(doc) = this.document_mut(id) else {
                     return;
@@ -242,6 +263,7 @@ impl Workbench {
                     return;
                 }
                 md.replace_blocks(blocks);
+                md.headings = headings;
                 md.images = Arc::new(images);
                 md.parsed = Some(version);
                 md.task = None;
@@ -342,12 +364,7 @@ impl Workbench {
                         .and_then(|md| md.editing.as_ref())
                         .is_some_and(|editing| editing.editor == *editor);
                     if current {
-                        this.markdown_typed(id, window, cx);
-                        this.markdown_finish(id, false, window, cx);
-                        // Let the source buffer's queued Change update its dirty/version first.
-                        cx.defer_in(window, move |this, window, cx| {
-                            this.auto_save_on_focus_change(Some(id), window, cx);
-                        });
+                        this.markdown_leave_block(id, window, cx);
                     }
                 }
                 _ => {}
@@ -369,6 +386,22 @@ impl Workbench {
             });
         }
         cx.notify();
+    }
+
+    /// The outline also leaves the textarea. Finish before taking the snapshot, since
+    /// programmatic focus changes don't always deliver Blur before the picker opens.
+    pub(super) fn markdown_leave_block(
+        &mut self,
+        id: DocumentId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.markdown_typed(id, window, cx);
+        self.markdown_finish(id, false, window, cx);
+        // Let the source buffer's queued Change update its dirty/version first.
+        cx.defer_in(window, move |this, window, cx| {
+            this.auto_save_on_focus_change(Some(id), window, cx);
+        });
     }
 
     /// Writes the edited block into the buffer.
@@ -702,10 +735,9 @@ impl Workbench {
             )
         })
         .size_full();
-        div()
+        let body = div()
             .relative()
             .size_full()
-            .track_focus(&md.focus)
             .text_size(font)
             .child(items)
             .child(
@@ -713,7 +745,12 @@ impl Workbench {
                     .absolute()
                     .inset_0()
                     .child(Scrollbar::new(&md.list).id("md-scrollbar")),
-            )
+            );
+        div()
+            .relative()
+            .size_full()
+            .track_focus(&md.focus)
+            .child(md.with_outline(id, body, cx))
             .into_any_element()
     }
 }

@@ -22,7 +22,7 @@ use cocoa::{
         NSUserDefaults,
     },
 };
-use dispatch2::DispatchQueue;
+use dispatch2::{DispatchQueue, DispatchTime};
 use gpui::{
     AnyWindowHandle, BackgroundExecutor, Bounds, Capslock, CursorStyle, ExternalDragPayload,
     ExternalPaths, FileDropEvent, ForegroundExecutor, FrameRequestSource, KeyDownEvent, Keystroke,
@@ -77,7 +77,7 @@ use std::{
         Arc, Once, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const WINDOW_STATE_IVAR: &str = "windowState";
@@ -673,6 +673,9 @@ struct MacWindowState {
     /// ZJ patch: the display link was stopped because the window is idle; `frame_waker`
     /// starts it again when GPUI has something to draw.
     zj_link_paused: bool,
+    /// ZJ patch: decides when a window that stays occluded gives its last presented frame
+    /// back too; the token invalidates a one-shot check after a visibility change.
+    zj_occlusion: gpui_apple::zj_low_memory::OcclusionContents,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
     activate_callback: Option<Box<dyn FnMut(bool)>>,
     visibility_callback: Option<Box<dyn FnMut(WindowVisibility)>>,
@@ -1115,6 +1118,7 @@ impl MacWindow {
                 request_frame_callback: None,
                 zj_force_present: false,
                 zj_link_paused: false,
+                zj_occlusion: Default::default(),
                 event_callback: None,
                 activate_callback: None,
                 visibility_callback: None,
@@ -3008,15 +3012,38 @@ fn report_visibility(window_state: &Arc<Mutex<MacWindowState>>) {
         .detach();
 }
 
+/// ZJ patch: give back a hidden window's surfaces. With `Hidden::Gone` the presented frame goes
+/// too: the renderer builds a fresh empty layer, which the view installs (dropping the old one
+/// and its window-sized contents). Clearing the layer's contents instead left this macOS unable
+/// to display later drawables, so the window stayed black when it showed again.
+fn zj_release_window_surfaces(
+    state: &mut MacWindowState,
+    hidden: gpui_apple::zj_low_memory::Hidden,
+) {
+    state.renderer.zj_release_surfaces(hidden);
+    if hidden.clears_contents()
+        && let Some(layer) = state.renderer.zj_replace_layer()
+    {
+        // SAFETY: `layer` is the renderer's fresh CAMetalLayer on the main thread;
+        // `native_view` is the live layer-backed GPUI view and retains the new layer.
+        unsafe {
+            let _: () = msg_send![state.native_view.as_ptr(), setLayer: layer];
+        }
+    }
+}
+
 extern "C" fn window_did_change_occlusion_state(this: &Object, _: Sel, _: id) {
     let window_state = unsafe { get_window_state(this) };
     let mut lock = window_state.lock();
+    let mut occlusion_token = None;
     unsafe {
         if lock
             .native_window
             .occlusionState()
             .contains(NSWindowOcclusionState::NSWindowOcclusionStateVisible)
         {
+            // ZJ patch: a pending one-shot check must not drop the frame of a visible window.
+            lock.zj_occlusion.cancel();
             // ZJ patch: get the surfaces back before the display link's first frame.
             if lock.renderer.zj_restore_surfaces() {
                 lock.zj_force_present = true;
@@ -3030,17 +3057,79 @@ extern "C" fn window_did_change_occlusion_state(this: &Object, _: Sel, _: id) {
             let minimized: BOOL = msg_send![lock.native_window, isMiniaturized];
             let app: id = msg_send![class!(NSApplication), sharedApplication];
             let app_hidden: BOOL = msg_send![app, isHidden];
-            lock.renderer
-                .zj_release_surfaces(gpui_apple::zj_low_memory::Hidden::new(
-                    minimized == YES,
-                    app_hidden == YES,
-                ));
+            let hidden =
+                gpui_apple::zj_low_memory::Hidden::new(minimized == YES, app_hidden == YES);
+            zj_release_window_surfaces(&mut lock, hidden);
+            // ZJ patch: an occluded window keeps its last frame for a moment; after
+            // `OCCLUSION_CONTENTS_IDLE` still hidden it goes the way of a minimized window.
+            // Minimized / hidden windows drop it now, so they only cancel a pending check.
+            if gpui_apple::zj_low_memory::enabled()
+                && hidden == gpui_apple::zj_low_memory::Hidden::Occluded
+            {
+                occlusion_token = Some(lock.zj_occlusion.hidden(Instant::now()));
+            } else {
+                lock.zj_occlusion.cancel();
+            }
         }
     }
     drop(lock);
+    if let Some(token) = occlusion_token {
+        zj_schedule_occlusion_check(&window_state, token);
+    }
     // The only visibility source: AppKit posts this for covering, minimizing,
     // hiding, Space switches, and display sleep alike.
     report_visibility(&window_state);
+}
+
+/// ZJ patch: after an occluded window has stayed hidden for `OCCLUSION_CONTENTS_IDLE`, drop
+/// its last presented frame too. A one-shot on the main queue; the check itself decides with
+/// the token from `OcclusionContents`, so a window that showed in between is left alone.
+fn zj_schedule_occlusion_check(state: &Arc<Mutex<MacWindowState>>, token: u64) {
+    let Ok(when) = DispatchTime::try_from(gpui_apple::zj_low_memory::OCCLUSION_CONTENTS_IDLE)
+    else {
+        return;
+    };
+    let context = Box::into_raw(Box::new((Arc::downgrade(state), token)));
+    // SAFETY: the callback takes ownership of `context` (a leaked Box) and frees it.
+    unsafe {
+        DispatchQueue::exec_after_f(
+            when,
+            DispatchQueue::main(),
+            context as *mut c_void,
+            zj_occlusion_check,
+        );
+    }
+}
+
+extern "C" fn zj_occlusion_check(context: *mut c_void) {
+    // SAFETY: `context` is the Box made by `zj_schedule_occlusion_check`, consumed once here.
+    let (state, token) =
+        unsafe { *Box::from_raw(context as *mut (Weak<Mutex<MacWindowState>>, u64)) };
+    let Some(state) = state.upgrade() else {
+        return;
+    };
+    let mut lock = state.lock();
+    let still_hidden = unsafe {
+        !lock
+            .native_window
+            .occlusionState()
+            .contains(NSWindowOcclusionState::NSWindowOcclusionStateVisible)
+    };
+    if lock
+        .zj_occlusion
+        .should_clear(token, Instant::now(), still_hidden)
+    {
+        // The drawables and path textures already went when the window became occluded, so this
+        // only drops the layer's last frame. Showing the window again restores the size and
+        // force-presents the last scene on the fresh layer.
+        zj_release_window_surfaces(&mut lock, gpui_apple::zj_low_memory::Hidden::Gone);
+        if gpui_apple::zj_low_memory::frame_log() {
+            eprintln!(
+                "event=occlusion state=contents_dropped t_ms={}",
+                gpui_apple::zj_low_memory::log_clock_ms()
+            );
+        }
+    }
 }
 
 extern "C" fn window_did_resize(this: &Object, _: Sel, _: id) {

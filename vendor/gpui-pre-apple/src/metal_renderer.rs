@@ -151,6 +151,8 @@ struct ZjLowMemory {
     drawable_size: Size<DevicePixels>,
     /// The window can't be seen and its surfaces were given back.
     released: bool,
+    /// The presented frame was dropped by replacing the layer; a new one is coming on restore.
+    contents_gone: bool,
     path_clock: zj_low_memory::PathTextureClock,
     /// When an idle visible window gives back its spare drawable.
     idle: zj_low_memory::IdleTrim,
@@ -468,6 +470,7 @@ impl MetalRenderer {
                 enabled: layer_present && zj_low_memory::enabled(),
                 drawable_size: Size::default(),
                 released: false,
+                contents_gone: false,
                 path_clock: Default::default(),
                 idle: Default::default(),
             },
@@ -516,9 +519,9 @@ impl MetalRenderer {
 
     /// ZJ patch: the window can't be seen (covered, on another Space, minimized, or the app is
     /// hidden). Gives back the path textures and the layer's pooled drawables (shrinking the
-    /// drawable size makes the layer drop drawables of the old size); with
-    /// `Hidden::Gone` the presented frame goes too. Frames are not drawn until
-    /// `zj_restore_surfaces`.
+    /// drawable size makes the layer drop drawables of the old size). With `Hidden::Gone` the
+    /// caller then replaces the layer (`zj_replace_layer`), which frees the presented frame
+    /// too. Frames are not drawn until `zj_restore_surfaces`.
     pub fn zj_release_surfaces(&mut self, hidden: zj_low_memory::Hidden) {
         if !self.zj.enabled {
             return;
@@ -532,14 +535,37 @@ impl MetalRenderer {
             self.zj.released = true;
             layer.set_drawable_size(CGSize::new(1., 1.));
         }
-        if hidden.clears_contents() {
-            // SAFETY: `layer` is a live CAMetalLayer on the renderer's main thread;
-            // its CALayer superclass accepts nil contents to release the presented frame.
-            unsafe {
-                let native_layer: &objc2_quartz_core::CAMetalLayer = &*layer.as_ptr().cast();
-                native_layer.setContents(None);
-            }
+        if zj_low_memory::frame_log() {
+            eprintln!(
+                "event=surfaces state=released contents={} size={}x{} t_ms={}",
+                hidden.clears_contents(),
+                self.zj.drawable_size.width.0,
+                self.zj.drawable_size.height.0,
+                zj_low_memory::log_clock_ms()
+            );
         }
+    }
+
+    /// ZJ patch: when the presented frame has to go, build a fresh 1 × 1 layer and return it for
+    /// the window to install on its view (`setLayer:`). The old layer takes its window-sized
+    /// contents and drawable pool with it. Clearing `contents` instead would release the surface
+    /// but leaves this macOS unable to display later drawables: the window stays black after it
+    /// becomes visible again.
+    pub fn zj_replace_layer(&mut self) -> Option<*mut CAMetalLayer> {
+        if !self.zj.enabled || self.zj.contents_gone {
+            return None;
+        }
+        let old = self.layer.take()?;
+        let transparent = !self.opaque;
+        let layer = metal::MetalLayer::new();
+        Self::configure_layer(&layer, &self.device, transparent);
+        layer.set_contents_scale(old.contents_scale());
+        layer.set_presents_with_transaction(self.presents_with_transaction);
+        layer.set_drawable_size(CGSize::new(1., 1.));
+        let ptr = layer.as_ptr();
+        self.layer = Some(layer);
+        self.zj.contents_gone = true;
+        Some(ptr)
     }
 
     /// ZJ patch: called on every display-link tick of a visible window. After
@@ -581,8 +607,17 @@ impl MetalRenderer {
             return false;
         }
         self.zj.released = false;
+        self.zj.contents_gone = false;
         let size = self.zj.drawable_size;
         self.update_drawable_size(size);
+        if zj_low_memory::frame_log() {
+            eprintln!(
+                "event=surfaces state=restored size={}x{} t_ms={}",
+                size.width.0,
+                size.height.0,
+                zj_low_memory::log_clock_ms()
+            );
+        }
         true
     }
 

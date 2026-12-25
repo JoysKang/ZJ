@@ -35,6 +35,10 @@ const MAX_HISTORY: usize = 50;
 /// checking this often, rather than answering "nothing".
 pub(super) const INDEX_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 pub(super) const INDEX_POLL: std::time::Duration = std::time::Duration::from_millis(100);
+/// A window left inactive this long releases its workspace symbol index (a few MB); the next
+/// jump builds it again in the background, as on first use. One-shot, only while it exists.
+pub(super) const SYMBOL_INDEX_IDLE_RELEASE: std::time::Duration =
+    std::time::Duration::from_secs(30 * 60);
 const URI_PREFIX: &str = "zj-nav:";
 
 gpui_kit::actions!(
@@ -597,6 +601,51 @@ impl Workbench {
         }));
     }
 
+    /// The window lost focus: if it stays inactive, free the workspace symbol index's memory.
+    /// Replaced on every deactivation, so only the last one counts; one-shot, no repeat.
+    pub(super) fn schedule_symbol_index_release(&mut self, cx: &mut Context<Self>) {
+        if self.nav.symbols.is_none()
+            && self.nav.symbols_task.is_none()
+            && !self.nav.symbols_requested
+        {
+            return;
+        }
+        self.nav.symbols_release_generation += 1;
+        let generation = self.nav.symbols_release_generation;
+        self.nav.symbols_release_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(SYMBOL_INDEX_IDLE_RELEASE)
+                .await;
+            let _ = this.update(cx, |this, _| {
+                if this.nav.symbols_release_generation != generation {
+                    return;
+                }
+                this.nav.symbols_release_task = None;
+                this.release_symbol_index();
+            });
+        }));
+    }
+
+    /// The window is in front again: a release scheduled while it was away no longer applies.
+    pub(super) fn cancel_symbol_index_release(&mut self) {
+        self.nav.symbols_release_generation += 1;
+        self.nav.symbols_release_task = None;
+    }
+
+    /// Drops the workspace symbol index and cancels a build or update in flight. The next
+    /// request goes through the same first-use path ([`Self::symbol_index`]).
+    pub(super) fn release_symbol_index(&mut self) {
+        self.nav.symbols_cancel.store(true, Ordering::Relaxed);
+        self.nav.symbols_cancel = Arc::new(AtomicBool::new(false));
+        self.nav.symbols_task = None;
+        self.nav.symbols = None;
+        self.nav.symbols_requested = false;
+        self.nav.symbols_rebuild = false;
+        self.nav.symbols_pending.clear();
+        symbol_index::release_free_memory();
+        eprintln!("event=symbol_index_released");
+    }
+
     fn follow_targets(&mut self, generation: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.nav.targets.0 != generation {
             return;
@@ -898,11 +947,23 @@ impl Workbench {
 
     /// ⌘⇧O: the outline of the active file in a filterable list.
     pub(super) fn go_to_symbol(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((path, editor)) = self.active_document() else {
+        let Some(doc) = self.active_document_id().and_then(|id| self.document(id)) else {
             return;
         };
+        if let Some(md) = &doc.markdown {
+            let id = doc.id;
+            if md.editing_block().is_some() {
+                self.markdown_leave_block(id, window, cx);
+                // Esc should return to the preview as the textarea is gone.
+                self.focus_preview(window, cx);
+            }
+            self.open_markdown_outline(id, window, cx);
+            return;
+        }
+        let (id, version, generation) = (doc.id, doc.version, self.file_generation);
+        let path = doc.path.clone();
         let language = crate::languages::for_path(&path).0;
-        let text = editor.read(cx).text().to_string();
+        let text = doc.editor.read(cx).text().to_string();
         let job = cx.background_spawn(async move {
             let symbols = symbols::outline(language, &text);
             symbols
@@ -913,6 +974,14 @@ impl Workbench {
         self.nav.task = Some(cx.spawn_in(window, async move |this, cx| {
             let targets = job.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if this.file_generation != generation
+                    || this.active_document_id() != Some(id)
+                    || this
+                        .document(id)
+                        .is_none_or(|doc| doc.version != version || doc.markdown.is_some())
+                {
+                    return;
+                }
                 let items = targets
                     .into_iter()
                     .map(|target| PickItem {
@@ -1049,19 +1118,25 @@ impl Placement {
         editor.update(cx, |state, cx| {
             let rope = state.text().clone();
             let (start, end) = match *self {
-                Placement::Line { line, column, .. } | Placement::Point { line, column, .. } => {
-                    // A column past the line (the file changed since the search) stays on it.
+                Placement::Line { line, column, .. } => {
+                    // User-entered columns count characters. Kit clamps to the line's end.
+                    let start = if line as usize >= rope.lines_len() {
+                        rope.len()
+                    } else {
+                        rope.position_to_offset(&lsp_types::Position::new(line, column))
+                    };
+                    (start, start)
+                }
+                Placement::Point {
+                    line, column, len, ..
+                } => {
+                    // Search and symbol positions are byte columns; keep them on the line.
                     let column = (column as usize).min(rope.line_len(line as usize));
                     let start = rope.point_to_offset(gpui_kit::component::input::Point::new(
                         line as usize,
                         column,
                     ));
-                    match *self {
-                        Placement::Point { len, .. } => {
-                            (start, (start + len as usize).min(rope.len()))
-                        }
-                        _ => (start, start),
-                    }
+                    (start, (start + len as usize).min(rope.len()))
                 }
                 Placement::Offset(offset) => {
                     let offset = offset.min(rope.len());
@@ -1180,6 +1255,10 @@ pub(super) struct NavState {
     /// The file list changed during a build or update: build again once it is done (restarting
     /// it instead could keep a busy workspace from ever getting an index).
     pub(super) symbols_rebuild: bool,
+    /// The one-shot timer that frees the index of a window that stayed inactive, and the
+    /// generation of the deactivation that scheduled it (reactivation bumps it).
+    pub(super) symbols_release_task: Option<Task<()>>,
+    pub(super) symbols_release_generation: u64,
     pub(super) generation: u64,
     pub(super) targets: (u64, Vec<Target>),
     pub(super) back: Vec<NavPoint>,

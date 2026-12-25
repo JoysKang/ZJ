@@ -5,9 +5,9 @@ use super::*;
 use core::prelude::v1::test;
 use gpui_kit::{TestAppContext, test::TestWindowExt};
 
-struct Fixture(PathBuf);
+pub(super) struct Fixture(pub(super) PathBuf);
 impl Fixture {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let root = std::env::temp_dir().join(format!(
             "zj-features-{name}-{}-{}",
             std::process::id(),
@@ -16,7 +16,7 @@ impl Fixture {
         std::fs::create_dir(&root).unwrap();
         Self(std::fs::canonicalize(root).unwrap())
     }
-    fn git(&self, args: &[&str]) {
+    pub(super) fn git(&self, args: &[&str]) {
         let result = std::process::Command::new("git")
             .arg("-C")
             .arg(&self.0)
@@ -37,6 +37,122 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+#[gpui_kit::test]
+async fn cli_targets_place_unicode_cancel_late_opens_and_compare_in_order(cx: &mut TestAppContext) {
+    use crate::cli::Target;
+    cx.executor().allow_parking();
+    let fixture = Fixture::new("cli");
+    let left = fixture.0.join("left.txt");
+    let right = fixture.0.join("right.txt");
+    std::fs::write(&left, "first\n中文abc\n").unwrap();
+    std::fs::write(&right, "second\n").unwrap();
+    let (handle, this) = open(cx, fixture.0.clone());
+    cx.update_window(handle.into(), |_, window, cx| {
+        this.update(cx, |p, cx| {
+            p.open_target(Target::Location(left.clone(), 2, 3), window, cx)
+        });
+    })
+    .unwrap();
+    settle(cx, Some(handle), |cx| {
+        this.read_with(cx, |p, _| p.documents.len() == 1)
+    });
+    cx.update_window(handle.into(), |_, window, cx| {
+        this.update(cx, |p, cx| {
+            let doc = &p.documents[0];
+            assert_eq!(doc.editor.read(cx).cursor(), "first\n中文".len());
+            let active = p.active;
+            p.open_target(Target::Location(right.clone(), 1, 2), window, cx);
+            p.select_pane(active, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle.into(), |_, window, cx| {
+        this.update(cx, |p, cx| {
+            assert_eq!(p.documents.len(), 1);
+            assert_eq!(p.active, Pane::Document(p.documents[0].id));
+            p.open_target(Target::Diff(left.clone(), right.clone()), window, cx);
+        });
+    })
+    .unwrap();
+    settle(cx, Some(handle), |cx| {
+        this.read_with(cx, |p, _| p.diff.source.is_some())
+    });
+    this.read_with(cx, |p, _| {
+        let patch = &p.diff.source.as_ref().unwrap().0;
+        assert!(patch.contains("-中文abc") && patch.contains("+second"));
+        assert_eq!(p.active, Pane::Diff);
+    });
+    assert_eq!(std::fs::read_to_string(right).unwrap(), "second\n");
+}
+
+#[gpui_kit::test]
+async fn diff_files_follow_changes_in_one_side_and_preserve_pins(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let repo = Fixture::new("diff-files");
+    repo.git(&["init", "-q"]);
+    let a = repo.0.join("a.txt");
+    let b = repo.0.join("b.txt");
+    let middle = "context\n".repeat(80);
+    std::fs::write(&a, format!("old\n{middle}old\n")).unwrap();
+    repo.git(&["add", "a.txt"]);
+    std::fs::write(&a, format!("one\n{middle}two\n")).unwrap();
+    std::fs::write(&b, "new\n").unwrap();
+    let (handle, this) = open(cx, repo.0.clone());
+    cx.update(|cx| cx.bind_keys(diff_files::key_bindings()));
+    cx.update_window(handle.into(), |_, window, cx| {
+        this.update(cx, |p, cx| {
+            let row = p
+                .rows
+                .iter()
+                .find(|r| matches!(r, Row::File(_, _, DiffSide::Worktree, _)))
+                .unwrap();
+            let Row::File(g, i, side, _) = *row else {
+                unreachable!()
+            };
+            p.open_diff(g, i, side, window, cx);
+        });
+    })
+    .unwrap();
+    let loaded = |cx: &mut TestAppContext, path: &PathBuf, change| {
+        settle(cx, Some(handle), |cx| {
+            this.read_with(cx, |p, _| {
+                !p.diff.loading
+                    && p.diff.pending_scroll.is_none()
+                    && p.diff.change == Some(change)
+                    && p.diff.tab.as_ref().is_some_and(|tab| &tab.path == path)
+            })
+        });
+    };
+    loaded(cx, &a, 0);
+    cx.update_window(handle.into(), |_, window, cx| {
+        this.update(cx, |p, cx| p.pin_current_diff(window, cx));
+        window.render_frame(cx);
+        window.press("cmd-alt-down", cx);
+    })
+    .unwrap();
+    loaded(cx, &b, 0);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.press("cmd-alt-down", cx);
+        this.read_with(cx, |p, _| {
+            assert_eq!(p.archived_diffs.len(), 1);
+            assert_eq!(p.diff.tab.as_ref().unwrap().path, b);
+            assert!(p.reading.saved.reviewed.is_empty());
+        });
+        window.press("cmd-alt-up", cx);
+    })
+    .unwrap();
+    loaded(cx, &a, 1);
+    cx.update_window(handle.into(), |_, window, cx| {
+        window.press("cmd-alt-up", cx);
+        this.read_with(cx, |p, _| {
+            assert_eq!(p.diff.change, Some(1));
+            assert!(!p.diff_staged());
+        });
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

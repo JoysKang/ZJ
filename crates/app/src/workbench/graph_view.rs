@@ -532,6 +532,8 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The comparison can outlive the graph and changes even when HEAD stays put.
+        self.refresh_worktree_comparison(id, window, cx);
         let Some(graph) = &self.graph else {
             return;
         };
@@ -1051,6 +1053,12 @@ impl Workbench {
             })
         };
         let mut menu = menu
+            .item(item("与工作树比较".into(), {
+                let (repo, hash) = (repo.clone(), hash.clone());
+                Box::new(move |this, window, cx| {
+                    this.compare_with_worktree(&repo, hash.clone(), window, cx)
+                })
+            }))
             .item(item("添加标签…".into(), {
                 let (repo, hash) = (repo.clone(), hash.clone());
                 Box::new(move |this, window, cx| {
@@ -1329,6 +1337,8 @@ impl Workbench {
             }
         };
         let repo = graph.repo.id.clone();
+        let compare_hash = full.clone();
+        let compare_repo = repo.clone();
         let copy_hash = full.clone();
         let tag_at = full.clone();
         let tag_repo = repo.clone();
@@ -1369,6 +1379,15 @@ impl Workbench {
                             .min_w_0()
                             .truncate()
                             .child(commit.subject.replace(SINGLE_LINE, "⏎")),
+                    )
+                    .child(
+                        Button::new("graph-compare-worktree")
+                            .xsmall()
+                            .ghost()
+                            .label("与工作树比较")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.compare_with_worktree(&compare_repo, compare_hash.clone(), window, cx);
+                            })),
                     )
                     .child(
                         Button::new("graph-tag-at")

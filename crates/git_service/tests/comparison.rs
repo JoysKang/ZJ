@@ -17,9 +17,12 @@ impl Drop for Fixture {
 impl Fixture {
     fn new() -> Self {
         common::hermetic();
+        // Parallel tests can observe the same timestamp even with as_nanos().
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!(
-            "zj-comparison-{}-{}",
+            "zj-comparison-{}-{}-{}",
             std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -51,6 +54,94 @@ impl Fixture {
         self.git(&["commit", "-qm", message]);
         self.git(&["rev-parse", "HEAD"])
     }
+}
+
+#[test]
+fn worktree_comparison_uses_disk_net_changes_and_a_fixed_commit() {
+    let f = Fixture::new();
+    let old = "old\tname.txt";
+    let new = "new\nname.txt";
+    let content = "unchanged\n".repeat(16);
+    fs::write(f.0.join(old), &content).unwrap();
+    fs::write(f.0.join("gone"), "remove me\n").unwrap();
+    fs::write(f.0.join("cancelled"), "base\n").unwrap();
+    let base = f.commit("base");
+    fs::write(f.0.join("committed"), "after base\n").unwrap();
+    f.commit("after base");
+    f.git(&["mv", old, new]);
+    fs::write(f.0.join(new), "staged only\n").unwrap();
+    fs::write(f.0.join("cancelled"), "index only\n").unwrap();
+    f.git(&["add", "-A"]);
+    fs::write(f.0.join(new), content + "on disk\n").unwrap();
+    fs::write(f.0.join("cancelled"), "base\n").unwrap();
+    fs::remove_file(f.0.join("gone")).unwrap();
+    fs::write(f.0.join("untracked"), "untracked\n").unwrap();
+    let index = fs::read(f.0.join(".git/index")).unwrap();
+    let service = GitService::new(2, Duration::from_secs(5)).unwrap();
+    let cancel = AtomicBool::new(false);
+    let repo = service.identify(&f.0, &cancel).unwrap();
+    let files = service.compare_worktree(&repo, &base, &cancel).unwrap();
+    assert_eq!(files.len(), 3, "{files:?}");
+    let file = |path: &str| {
+        files
+            .iter()
+            .find(|f| f.path == std::path::Path::new(path))
+            .unwrap()
+    };
+    assert_eq!(file("committed").status, 'A');
+    assert_eq!(file(new).original_path.as_deref(), Some(old.as_ref()));
+    assert_eq!(file("gone").status, 'D');
+    let patch = |path| {
+        service
+            .worktree_comparison_patch(&repo, &base, file(path), &cancel)
+            .map(|bytes| String::from_utf8(bytes).unwrap())
+    };
+    let rename = patch(new).unwrap();
+    assert!(rename.contains("rename from") && rename.contains("+on disk"));
+    assert!(!rename.contains("staged only"));
+    assert!(patch("gone").unwrap().contains("-remove me"));
+    assert!(patch("committed").unwrap().contains("+after base"));
+    assert_eq!(fs::read(f.0.join(".git/index")).unwrap(), index);
+    fs::write(f.0.join(new), "completely different\n").unwrap();
+    assert!(
+        patch(new).is_err(),
+        "a stale rename must not return two patches"
+    );
+    fs::write(f.0.join("gone"), "remove me\n").unwrap();
+    assert!(patch("gone").is_err());
+    for invalid in ["HEAD", "--output=bad", "deadbeef"] {
+        assert!(service.compare_worktree(&repo, invalid, &cancel).is_err());
+    }
+    assert!(
+        service
+            .compare_worktree(&repo, &base, &AtomicBool::new(true))
+            .is_err()
+    );
+    let mut invalid = file(new).clone();
+    invalid.original_path = Some("../outside".into());
+    assert!(
+        service
+            .worktree_comparison_patch(&repo, &base, &invalid, &cancel)
+            .is_err()
+    );
+}
+
+#[test]
+fn worktree_patch_rejects_oversized_output_instead_of_showing_a_partial_diff() {
+    let f = Fixture::new();
+    let path = f.0.join("large.txt");
+    fs::write(&path, "base\n").unwrap();
+    let base = f.commit("base");
+    fs::write(&path, vec![b'x'; 16_000_001]).unwrap();
+    let service = GitService::new(1, Duration::from_secs(10)).unwrap();
+    let cancel = AtomicBool::new(false);
+    let repo = service.identify(&f.0, &cancel).unwrap();
+    let files = service.compare_worktree(&repo, &base, &cancel).unwrap();
+    assert_eq!(files.len(), 1);
+    let error = service
+        .worktree_comparison_patch(&repo, &base, &files[0], &cancel)
+        .unwrap_err();
+    assert!(error.to_string().contains("16 MB"), "{error}");
 }
 
 #[test]

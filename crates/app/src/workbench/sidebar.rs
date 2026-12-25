@@ -178,6 +178,7 @@ impl Workbench {
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.sidebar = view;
                 if view == Sidebar::SourceControl {
+                    this.enter_review(window, cx);
                     this.request_remote_check(false, window, cx);
                 }
                 if view == Sidebar::Search {
@@ -238,6 +239,38 @@ impl Workbench {
                     ),
             )
             .when(self.sidebar == Sidebar::SourceControl, |sidebar| {
+                let combined = cx.global::<crate::settings::Settings>().combined_review;
+                let weak = cx.weak_entity();
+                let mode = Button::new("review-mode")
+                    .xsmall()
+                    .ghost()
+                    .label(if combined {
+                        "集中审阅"
+                    } else {
+                        "单文件审阅"
+                    })
+                    .child(Icon::new(IconName::ChevronDown).size(theme::SMALL_ICON_SIZE))
+                    .tooltip(if combined {
+                        "单击定位到变更，双击打开完整差异"
+                    } else {
+                        "单击文件直接打开完整差异"
+                    })
+                    .dropdown_menu(move |menu, _, _| {
+                        let mut menu = super::menu_style::compact_menu(menu);
+                        for (value, label) in [(true, "集中审阅"), (false, "单文件审阅")] {
+                            let view = weak.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(label)
+                                    .checked(value == combined)
+                                    .on_click(move |_, window, cx| {
+                                        let _ = view.update(cx, |this, cx| {
+                                            this.set_review_mode(value, window, cx)
+                                        });
+                                    }),
+                            );
+                        }
+                        menu
+                    });
                 sidebar.child(
                     h_flex()
                         .id("sidebar-title")
@@ -245,18 +278,41 @@ impl Workbench {
                         .group("sidebar-title")
                         .h(theme::SECTION_HEIGHT)
                         .flex_shrink_0()
-                        .pl(theme::TREE_BASE)
-                        .pr_2()
-                        .gap_2()
-                        .text_size(theme::TEXT_SECTION)
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(colors.muted)
-                        .child(div().flex_shrink_0().child("仓库"))
-                        .child(self.scm_filter_field(cx))
+                        .px_2()
+                        .gap_1()
+                        .when(!self.scm_filter_open, |row| {
+                            row.child(h_flex().flex_1().min_w_0().child(mode))
+                        })
+                        .when(self.scm_filter_open, |row| {
+                            row.child(self.scm_filter_field(cx))
+                        })
                         .child(
                             h_flex()
                                 .flex_shrink_0()
                                 .gap_1()
+                                .child(if self.scm_filter_open {
+                                    Button::new("scm-filter-close")
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(IconName::X)
+                                        .tooltip("清空并关闭筛选（Esc）")
+                                        .accessibility_label("清空并关闭仓库筛选")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.scm_clear_filter(window, cx)
+                                        }))
+                                } else {
+                                    Button::new("scm-filter-open")
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(IconName::Search)
+                                        .tooltip("筛选仓库")
+                                        .accessibility_label("筛选仓库")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.scm_filter_open = true;
+                                            this.scm_filter.focus_handle(cx).focus(window, cx);
+                                            cx.notify();
+                                        }))
+                                })
                                 .child(
                                     Button::new("refresh-git")
                                         .xsmall()

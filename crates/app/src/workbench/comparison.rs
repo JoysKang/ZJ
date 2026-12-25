@@ -15,18 +15,54 @@ use std::{
     path::Path,
     rc::Rc,
 };
-use workspace_editor_git::{Comparison, ComparisonMode, FileHistoryEntry};
+use workspace_editor_git::{CommitFile, Comparison, ComparisonMode, FileHistoryEntry};
+
+const WORKTREE_DIFF: &str = "提交 → 工作树（只读）";
+const WORKTREE_SCOPE: &str = "磁盘，不含未跟踪和未保存内容";
 
 static NEXT_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 fn next_request() -> u64 {
     NEXT_REQUEST.fetch_add(1, Ordering::Relaxed)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum Panel {
     Revisions,
+    Worktree {
+        base: String,
+        files: Arc<[CommitFile]>,
+        refreshing: bool,
+        pending: Option<(PathBuf, u64)>,
+    },
     History,
     Patch,
+}
+
+fn worktree_tab(
+    repo: &Repository,
+    base: &str,
+    file: Option<&CommitFile>,
+    patch: Arc<str>,
+) -> DiffTab {
+    let path = file.map_or_else(
+        || repo.worktree.clone(),
+        |file| repo.worktree.join(&file.path),
+    );
+    let short = &base[..base.len().min(8)];
+    DiffTab {
+        label: file.map_or_else(
+            || format!("{short} → 工作树"),
+            |_| {
+                format!(
+                    "{short} → {}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                )
+            },
+        ),
+        tooltip: format!("{} · {base} → 工作树（{WORKTREE_SCOPE}）", path.display()),
+        path,
+        source: DiffSource::Local(patch, WORKTREE_DIFF),
+        checkpoint: None,
+    }
 }
 
 /// An input with its branch-picker button on the right. The list drops from the whole field, so
@@ -122,6 +158,9 @@ impl ComparisonState {
                     input,
                     window,
                     |this: &mut Workbench, _, event: &InputEvent, window, cx| {
+                        if !matches!(this.diff.review.comparison.panel, Panel::Revisions) {
+                            return;
+                        }
                         if matches!(event, InputEvent::PressEnter { .. }) {
                             this.run_revision_comparison(window, cx);
                         } else if matches!(event, InputEvent::Change) {
@@ -156,6 +195,25 @@ impl ComparisonState {
         }
     }
 
+    fn files(&self) -> Option<&[CommitFile]> {
+        match &self.panel {
+            Panel::Revisions => self
+                .comparison
+                .as_ref()
+                .map(|comparison| comparison.files.as_slice()),
+            Panel::Worktree { files, .. } => Some(files),
+            _ => None,
+        }
+    }
+
+    pub(super) fn close_worktree(&mut self) {
+        if matches!(self.panel, Panel::Worktree { .. }) {
+            self.open = false;
+            self.panel = Panel::Revisions;
+            self.invalidate_result();
+        }
+    }
+
     fn invalidate_result(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         self.generation = next_request();
@@ -165,11 +223,15 @@ impl ComparisonState {
     }
 
     fn begin(&mut self) -> (u64, Arc<AtomicBool>) {
+        self.loading = true;
+        self.status.clear();
+        self.next_job()
+    }
+
+    fn next_job(&mut self) -> (u64, Arc<AtomicBool>) {
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::default();
         self.generation = next_request();
-        self.loading = true;
-        self.status.clear();
         (self.generation, self.cancel.clone())
     }
 }
@@ -263,6 +325,7 @@ impl Workbench {
             return;
         };
         if crate::image_file::supported(&selected) && crate::image_file::supported(&path) {
+            self.diff.review.comparison.close_worktree();
             self.diff.review.comparison.open = false;
             use super::image_view::ImageVersion;
             let checkpoint = Some(crate::session::review_progress::ComparisonSource::Files {
@@ -317,6 +380,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         self.cancel_file_open();
+        self.diff.review.comparison.close_worktree();
         let (generation, cancel) = self.diff.review.comparison.begin();
         let diff_generation = self.diff.generation;
         let file_generation = self.file_generation;
@@ -414,6 +478,193 @@ impl Workbench {
         .detach();
     }
 
+    pub(super) fn compare_with_worktree(
+        &mut self,
+        id: &RepoId,
+        base: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(group) = self.groups.iter().find(|group| group.repo.id == *id) else {
+            self.message = "比较失败：仓库已关闭".into();
+            cx.notify();
+            return;
+        };
+        let repo = group.repo.clone();
+        // There is no file patch yet. Running the empty patch through load_diff would show
+        // “当前没有差异” before the list is known, even when it contains changes.
+        self.prepare_new_diff(window, cx);
+        self.diff.review.comparison.snapshot = None;
+        self.diff.generation += 1;
+        self.diff.loading = false;
+        self.diff.stale = false;
+        self.diff.title.clear();
+        self.diff.tab = Some(worktree_tab(&repo, &base, None, "".into()));
+        self.show_pane(Pane::Diff, window, cx);
+        let state = &mut self.diff.review.comparison;
+        state.open = true;
+        state.comparison = None;
+        state.repo = Some(repo);
+        state.panel = Panel::Worktree {
+            base,
+            files: Arc::default(),
+            refreshing: false,
+            pending: None,
+        };
+        state.loading = true;
+        self.load_worktree_comparison(None, window, cx);
+    }
+
+    pub(super) fn refresh_worktree_comparison(
+        &mut self,
+        id: &RepoId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &self.diff.review.comparison;
+        if state.open
+            && matches!(state.panel, Panel::Worktree { .. })
+            && state.repo.as_ref().is_some_and(|repo| repo.id == *id)
+        {
+            self.load_worktree_comparison(None, window, cx);
+        }
+    }
+
+    /// A refresh rechecks both the list and the preview by path. An explicit selection may
+    /// reuse the list, but Git must still confirm the selected record in the patch itself.
+    fn load_worktree_comparison(
+        &mut self,
+        choice: Option<CommitFile>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &mut self.diff.review.comparison;
+        let (
+            Some(repo),
+            Some(tab),
+            Panel::Worktree {
+                base,
+                files,
+                pending,
+                refreshing,
+            },
+        ) = (state.repo.clone(), self.diff.tab.as_ref(), &mut state.panel)
+        else {
+            return;
+        };
+        if !state.open || !matches!(tab.source, DiffSource::Local(_, WORKTREE_DIFF)) {
+            return;
+        }
+        let base = base.clone();
+        // Clicking a row during a refresh must not discard a pending list update.
+        *refreshing |= choice.is_none();
+        let cached = (!*refreshing).then(|| files.clone());
+        if let Some(file) = choice {
+            *pending = Some((file.path, self.file_generation));
+        }
+        let requested = pending
+            .as_ref()
+            .filter(|(_, generation)| *generation == self.file_generation);
+        let selecting = requested.is_some();
+        let wanted = match requested {
+            Some((path, _)) => Some(path.clone()),
+            None if self.diff_pinned || tab.path == repo.worktree => None,
+            None => tab
+                .path
+                .strip_prefix(&repo.worktree)
+                .ok()
+                .map(Path::to_path_buf),
+        };
+        let (generation, cancel) = if selecting || state.loading {
+            state.begin()
+        } else {
+            state.next_job()
+        };
+        let diff_generation = self.diff.generation;
+        let file_generation = self.file_generation;
+        let service = self.service.clone();
+        let job = cx.background_spawn(async move {
+            let files = match cached {
+                Some(files) => files,
+                None => Arc::from(service.compare_worktree(&repo, &base, &cancel)?),
+            };
+            let preview = wanted.map(|path| {
+                let file = files.iter().find(|file| file.path == path);
+                let patch = match file {
+                    Some(file) => service
+                        .worktree_comparison_patch(&repo, &base, file, &cancel)
+                        .and_then(|bytes| {
+                            String::from_utf8(bytes)
+                                .map_err(|_| io::Error::other("比较补丁不是 UTF-8"))
+                        })?,
+                    None => String::new(),
+                };
+                Ok::<_, io::Error>(worktree_tab(&repo, &base, file, patch.into()))
+            });
+            Ok::<_, io::Error>((files, preview))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = job.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let state = &mut this.diff.review.comparison;
+                if state.generation != generation {
+                    return;
+                }
+                state.loading = false;
+                let Panel::Worktree {
+                    files,
+                    pending,
+                    refreshing,
+                    ..
+                } = &mut state.panel
+                else {
+                    return;
+                };
+                *pending = None;
+                *refreshing = false;
+                cx.notify();
+                if this.diff.generation != diff_generation {
+                    return;
+                }
+                let preview = match result {
+                    Err(error) => {
+                        *files = Arc::default();
+                        state.status = format!("比较失败：{error}");
+                        return;
+                    }
+                    Ok((list, preview)) => {
+                        state.status.clear();
+                        *files = list;
+                        preview
+                    }
+                };
+                if selecting
+                    && (this.file_generation != file_generation || this.active != Pane::Diff)
+                {
+                    return;
+                }
+                match preview {
+                    Some(Ok(tab)) if selecting => this.show_diff_tab(tab, window, cx),
+                    Some(Ok(tab)) if !this.diff_pinned => {
+                        this.diff.tab = Some(tab);
+                        this.load_diff(window, cx);
+                    }
+                    Some(Err(error)) => state.status = format!("Diff 加载失败：{error}"),
+                    None if !this.diff_pinned => {
+                        this.diff.title = if files.is_empty() {
+                            String::new()
+                        } else {
+                            "选择文件查看差异".into()
+                        };
+                    }
+                    _ => {}
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub(super) fn open_revision_comparison(
         &mut self,
         g: usize,
@@ -504,7 +755,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         let state = &mut self.diff.review.comparison;
-        if !state.open || state.repo.is_none() {
+        if !state.open || !matches!(state.panel, Panel::Revisions) || state.repo.is_none() {
             return;
         }
         let input = match slot {
@@ -570,6 +821,12 @@ impl Workbench {
 
     fn open_comparison_file(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let state = &mut self.diff.review.comparison;
+        if let Panel::Worktree { files, .. } = &state.panel {
+            if let Some(file) = files.get(index).cloned() {
+                self.load_worktree_comparison(Some(file), window, cx);
+            }
+            return;
+        }
         let (Some(repo), Some(comparison)) = (state.repo.clone(), state.comparison.clone()) else {
             return;
         };
@@ -947,6 +1204,7 @@ impl Workbench {
             return;
         };
         let repo = self.groups[g].repo.clone();
+        self.diff.review.comparison.close_worktree();
         self.diff.review.comparison.imported = None;
         let (generation, cancel) = self.diff.review.comparison.begin();
         let diff_generation = self.diff.generation;
@@ -1049,6 +1307,16 @@ impl Workbench {
     pub(super) fn render_comparison_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let state = &self.diff.review.comparison;
         let colors = theme::colors(cx);
+        let worktree = matches!(state.panel, Panel::Worktree { .. });
+        if worktree
+            && !self
+                .diff
+                .tab
+                .as_ref()
+                .is_some_and(|tab| matches!(tab.source, DiffSource::Local(_, WORKTREE_DIFF)))
+        {
+            return div().into_any_element();
+        }
         let bar = h_flex()
             .flex_wrap()
             .w_full()
@@ -1062,10 +1330,28 @@ impl Workbench {
                     .text_color(colors.muted)
                     .child(if state.loading {
                         "正在读取…".into()
+                    } else if let Panel::Worktree { files, .. } = &state.panel
+                        && state.status.is_empty()
+                    {
+                        if files.is_empty() {
+                            "没有变更".into()
+                        } else {
+                            format!("{} 个文件", files.len())
+                        }
                     } else {
                         state.status.clone()
                     }),
             )
+            .children(worktree.then(|| {
+                Button::new("worktree-refresh")
+                    .ghost()
+                    .xsmall()
+                    .label("刷新比较")
+                    .disabled(state.loading)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.load_worktree_comparison(None, window, cx);
+                    }))
+            }))
             .child(
                 Button::new("comparison-panel-close")
                     .ghost()
@@ -1074,9 +1360,8 @@ impl Workbench {
                     .on_click(cx.listener(|this, _, _, cx| {
                         let state = &mut this.diff.review.comparison;
                         state.open = false;
-                        state.cancel.store(true, Ordering::Relaxed);
-                        state.generation = next_request();
-                        state.loading = false;
+                        state.panel = Panel::Revisions;
+                        state.invalidate_result();
                         cx.notify();
                     })),
             );
@@ -1086,7 +1371,23 @@ impl Workbench {
             .border_b_1()
             .border_color(colors.border)
             .child(bar);
-        match state.panel {
+        match &state.panel {
+            Panel::Worktree { base, .. } => {
+                let label = format!(
+                    "{} → 工作树（{WORKTREE_SCOPE}）",
+                    &base[..base.len().min(8)]
+                );
+                panel = panel.child(
+                    div()
+                        .id("worktree-scope")
+                        .test_support()
+                        .px_2()
+                        .pb_2()
+                        .text_size(theme::TEXT_BODY)
+                        .aria_label(label.clone())
+                        .child(label),
+                );
+            }
             Panel::Revisions => {
                 panel = panel.child(
                     h_flex()
@@ -1140,51 +1441,6 @@ impl Workbench {
                                 })),
                         ),
                 );
-                if let Some(comparison) = &state.comparison {
-                    let count = comparison.files.len();
-                    panel = panel.child(
-                        uniform_list(
-                            "revision-comparison-files",
-                            count,
-                            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                let Some(comparison) =
-                                    this.diff.review.comparison.comparison.as_ref()
-                                else {
-                                    return Vec::new();
-                                };
-                                range
-                                    .filter_map(|i| {
-                                        comparison.files.get(i).map(|file| {
-                                            h_flex()
-                                                .id(("revision-file", i))
-                                                .h(theme::ROW_HEIGHT)
-                                                .px_3()
-                                                .gap_2()
-                                                .text_size(theme::TEXT_BODY)
-                                                .child(
-                                                    format!(
-                                                        "{} {}",
-                                                        file.status,
-                                                        file.path.display()
-                                                    )
-                                                    .replace(SINGLE_LINE, "⏎"),
-                                                )
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.open_comparison_file(i, window, cx)
-                                                    },
-                                                ))
-                                                .test_support()
-                                                .into_any_element()
-                                        })
-                                    })
-                                    .collect::<Vec<_>>()
-                            }),
-                        )
-                        .h(theme::ROW_HEIGHT * 8.),
-                    );
-                }
             }
             Panel::History => {
                 panel = panel
@@ -1278,6 +1534,60 @@ impl Workbench {
                             })),
                     );
             }
+        }
+        if let Some(files) = state.files().filter(|files| !files.is_empty()) {
+            let count = files.len();
+            panel = panel.child(
+                uniform_list(
+                    "revision-comparison-files",
+                    count,
+                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        let state = &this.diff.review.comparison;
+                        let Some(files) = state.files() else {
+                            return Vec::new();
+                        };
+                        range
+                            .filter_map(|i| {
+                                let file = files.get(i)?.clone();
+                                let name = match &file.original_path {
+                                    Some(old) => {
+                                        format!("{} → {}", old.display(), file.path.display())
+                                    }
+                                    None => file.path.display().to_string(),
+                                };
+                                let label =
+                                    format!("{} {}", file.status, name).replace(SINGLE_LINE, "⏎");
+                                Some(
+                                    Button::new(("revision-file", i))
+                                        .ghost()
+                                        .xsmall()
+                                        .w_full()
+                                        .h(theme::ROW_HEIGHT)
+                                        .accessibility_label(label.clone())
+                                        .tooltip(label.clone())
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .truncate()
+                                                .text_size(theme::TEXT_BODY)
+                                                .child(label),
+                                        )
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            let state = &this.diff.review.comparison;
+                                            if state.files().and_then(|files| files.get(i))
+                                                == Some(&file)
+                                            {
+                                                this.open_comparison_file(i, window, cx);
+                                            }
+                                        }))
+                                        .into_any_element(),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .h(theme::ROW_HEIGHT * count.min(8) as f32),
+            );
         }
         panel.into_any_element()
     }
