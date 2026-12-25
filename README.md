@@ -116,7 +116,12 @@ cargo test --workspace --locked
 cargo clippy --workspace --all-targets --release --locked -- -D warnings
 cargo build --release --locked
 python3 tools/check_git_deadlines.py
+python3 tools/measure_reading.py
 ```
+
+`measure_reading.py` 也可用 `--scenario switch`、`--scenario diff` 或 `--scenario markdown` 单独测量跨文件切换、长 Diff 或 Markdown 滚动。它使用 GPUI 无头测试窗口，统计到强制绘制返回的时间，包含测试驱动开销。原生资源预算另用 `cargo build --profile dist --locked` 和 `python3 tools/measure_budget.py` 测量。
+
+macOS 上构建 `dist` 后，可用 `python3 tools/measure_native_reading.py --check` 检查输入及截图权限，再用 `python3 tools/measure_native_reading.py --output /tmp/zj-native-results` 指定一个尚不存在的输出目录。脚本仅向自己启动的临时 ZJ 进程发送按键，截取该进程的窗口，记录亮暗两套结果。万行 Diff 在 GPUI 窗口内合成滚动，逐步核对位移并统计 Metal 提交间隔。结果和限制见[连续阅读验收](docs/验收/数据/2026-12-19-连续阅读.md)。
 
 集成测试会生成并清理自己的临时 36 工作树夹具。APFS 无法创建非法 UTF-8 文件名；原始非 UTF-8 路径由解析器字节测试验证，真实 Git 测试覆盖中文、空格和换行路径。deadline 检查使用临时假 Git，验证子进程持有管道、Git 提前退出和取消场景；检查约 1 秒内返回并清理子进程。
 

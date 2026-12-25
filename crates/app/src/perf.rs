@@ -56,6 +56,10 @@ impl DiffTiming {
         timing
     }
 
+    pub(crate) fn is_measured_open(self) -> bool {
+        self.started.is_some() && self.reason == "open"
+    }
+
     pub(crate) fn mark(self, stage: &'static str) {
         if let Some((id, start)) = self.started {
             eprintln!(

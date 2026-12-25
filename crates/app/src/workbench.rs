@@ -141,6 +141,11 @@ pub use terminal_panel::{
     KillTerminal, NewTerminal, NextTerminalGroup, NextTerminalPane, PreviousTerminalGroup,
     PreviousTerminalPane, SplitTerminal, ToggleTerminal,
 };
+#[path = "../../../tools/native_wheel.rs"]
+mod native_wheel;
+#[cfg(test)]
+#[path = "../../../tools/reading_bench.rs"]
+mod reading_bench;
 #[cfg(test)]
 #[path = "workbench/terminal_ui_tests.rs"]
 mod terminal_ui_tests;
@@ -2942,6 +2947,9 @@ impl Workbench {
                         cx.notify();
                         timing.mark("applied");
                         timing.frame_upper(window);
+                        if timing.is_measured_open() {
+                            native_wheel::start(this, window, cx);
+                        }
                     });
             }));
         cx.notify();
